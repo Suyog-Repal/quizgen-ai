@@ -1,0 +1,26 @@
+Create ONE {{kind_name}}.
+
+Primary language: {{language}}
+Topic: {{topic}}
+Difficulty: {{difficulty_instructions}}
+Learner profile: {{profile}}
+
+{{kind_specific}}
+
+Return a JSON object of exactly this shape:
+{
+  "title": "short problem title",
+  "statement": "clear problem statement",
+  "input_format": "what the input looks like",
+  "output_format": "what to print",
+  "constraints": "limits on the input",
+  "sample_input": "exact sample stdin",
+  "sample_output": "exact sample stdout",
+  "explanation": "why the sample gives that output",
+  "difficulty": "Easy | Medium | Hard",
+  "topic": "{{topic}}",
+  "tests": [{"input": "stdin text", "expected_output": "exact stdout"}],
+  "solution": "complete reference solution in {{language}} that reads stdin and prints stdout",
+  {{extra_fields}}
+}
+Provide 5 to 7 tests (include edge cases such as the smallest input). Do not include the sample among "tests".

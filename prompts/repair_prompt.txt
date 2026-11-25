@@ -1,0 +1,7 @@
+Your previous response could not be accepted. Problems found:
+{{errors}}
+
+Return the COMPLETE corrected JSON object (all {{n}} questions) using the same schema as before. Fix every listed problem, keep the valid questions unchanged where possible, and output JSON only.
+
+Previous response:
+{{previous}}

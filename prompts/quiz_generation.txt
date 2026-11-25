@@ -1,0 +1,41 @@
+Create a quiz with exactly {{n}} questions.
+
+Subject: {{subject}}
+Scope: {{scope}}
+Quiz mode: {{mode_instructions}}
+Learning objective: {{objective}}
+Learner profile: {{profile}}
+
+Question types:
+{{type_instructions}}
+
+Difficulty:
+{{difficulty_instructions}}
+
+Grounding:
+{{grounding_instructions}}
+
+<source_material>
+{{context}}
+</source_material>
+
+Return a JSON object of exactly this shape:
+{
+  "questions": [
+    {
+      "type": "mcq | true_false | fill_blank | short_answer",
+      "question": "question text (fill_blank must contain ____ where the answer goes)",
+      "options": ["option text", "option text", "option text", "option text"],
+      "correct_answer": "MCQ: one letter A-D | true_false: True or False | fill_blank: the missing word/phrase | short_answer: a model answer in 1-3 sentences",
+      "accepted_answers": ["fill_blank only: other acceptable spellings/synonyms, else []"],
+      "key_points": ["short_answer only: 2-5 short keywords/phrases a correct answer must contain, else []"],
+      "explanation": "why the answer is correct",
+      "difficulty": "Easy | Medium | Hard",
+      "topic": "specific topic name",
+      "unit": "unit name if known, else empty string",
+      "marks": 1,
+      "source": "S1"
+    }
+  ]
+}
+"options" must be [] for every type except mcq. "source" must be {{source_rule}}.

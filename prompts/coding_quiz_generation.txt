@@ -1,0 +1,25 @@
+Create exactly {{n}} programming questions.
+
+Language: {{language}}
+Topic: {{topic}}
+Kind of questions: {{kind_instructions}}
+Difficulty: {{difficulty_instructions}}
+Learner profile: {{profile}}
+
+Return a JSON object of exactly this shape:
+{
+  "questions": [
+    {
+      "subtype": "programming_mcq | output_prediction | debugging",
+      "question": "the question text",
+      "code": "code snippet in {{language}} (required for output_prediction and debugging; optional for programming_mcq; otherwise empty string)",
+      "options": ["option", "option", "option", "option"],
+      "correct_answer": "programming_mcq / debugging: one letter A-D | output_prediction: the exact text the program prints (multiple lines separated by \n)",
+      "explanation": "why this is the answer (for output_prediction, trace the execution step by step)",
+      "difficulty": "Easy | Medium | Hard",
+      "topic": "{{topic}}",
+      "marks": 1
+    }
+  ]
+}
+"options" must be [] for output_prediction. Debugging questions show buggy code and ask which change fixes it or what the bug is, as a 4-option multiple choice.
