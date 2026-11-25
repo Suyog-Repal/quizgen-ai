@@ -194,10 +194,10 @@ def test_exact_questions_never_show_the_ai_label(env):
 
 
 # ====================================================================== sidebar honesty
-def test_unfinished_sections_are_not_in_the_sidebar():
+def test_sidebar_lists_exactly_the_built_sections():
     from frontend.layout import PAGES
     keys = [k for k, _, _ in PAGES]
-    assert keys == ["dashboard", "generate", "material", "practice", "coding", "settings"]
+    assert keys == ["dashboard", "generate", "material", "practice", "coding", "analytics", "assistant", "settings"]
 
 
 # ====================================================================== coding page

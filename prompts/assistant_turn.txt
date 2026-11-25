@@ -1,0 +1,39 @@
+STUDENT PROFILE
+{{profile}}
+
+HOW TO ANSWER
+{{style}}
+
+WHERE THE ANSWER MAY COME FROM
+{{grounding_rules}}
+
+TASK RULES
+{{task_rules}}
+
+EARLIER CONVERSATION (most recent last)
+<<<HISTORY
+{{history}}
+HISTORY>>>
+
+STUDY MATERIAL PASSAGES
+<<<MATERIAL
+{{material}}
+MATERIAL>>>
+
+QUIZ OR CODING RECORD
+<<<STUDY_CONTEXT
+{{study_context}}
+STUDY_CONTEXT>>>
+
+STUDENT MESSAGE
+{{message}}
+
+RESPONSE FORMAT
+The first line must be exactly one of these, chosen honestly:
+GROUNDING: material
+GROUNDING: partial
+GROUNDING: not_found
+GROUNDING: general
+("material" = the answer is supported by the passages; "partial" = partly by the passages and partly general knowledge; "not_found" = the passages do not cover the question; "general" = general knowledge only.)
+{{citation_rule}}
+Then a blank line, then the answer in Markdown. Write formulas as $$ ... $$ or \( ... \).

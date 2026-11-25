@@ -110,4 +110,5 @@ class CodingWorkspace(BaseModel):
     drafts: dict[str, str] = Field(default_factory=dict)  # language name -> latest code
     attempts: int = 0
     last: CodingEvaluation | None = None
+    last_code: str = ""  # the code that produced `last`
     solution_unlocked: bool = False  # becomes True after the first submission

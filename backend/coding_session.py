@@ -44,6 +44,7 @@ def record_submission(sess: SessionData, ws: CodingWorkspace, ev: CodingEvaluati
     ws.drafts[ws.language] = code
     ws.attempts += 1
     ws.last = ev
+    ws.last_code = code
     ws.solution_unlocked = True
     p = ws.problem
     rec = {"problem_id": p.problem_id, "title": p.title, "kind": p.kind, "language": ws.language, "topic": p.topic,

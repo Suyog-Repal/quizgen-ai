@@ -216,6 +216,11 @@ class CodingController:
         switch_language(ws, new_lang, code or "")
         return self.ws_view(sess)
 
+    def save_draft(self, sid, language, code):
+        ws = current_workspace(session_store.get(sid))
+        if ws is not None and language == ws.language:
+            ws.drafts[ws.language] = code or ""
+
     def reset(self, sid):
         sess = session_store.get(sid)
         ws = current_workspace(sess)
@@ -318,6 +323,7 @@ def wire_coding(sid: gr.State, ctl: CodingController, c: SimpleNamespace, quiz_v
                      [c.p_status, *ws_out, c.perf], show_progress="full", api_name="coding_problem_generate")
     c.lang.input(ctl.change_language, [sid, c.lang, c.editor], ws_out, api_name="coding_language", show_progress="hidden")
     c.reset.click(ctl.reset, sid, ws_out, api_name="coding_reset", show_progress="hidden")
+    c.editor.blur(ctl.save_draft, [sid, c.lang, c.editor], None, api_name=False, show_progress="hidden")
     c.submit.click(with_progress(ctl.submit), [sid, c.lang, c.editor], [c.p_status, *ws_out, c.perf], show_progress="full",
                    api_name="coding_submit")
     c.solution_btn.click(ctl.show_solution, sid, [c.p_status, c.sol_group, c.sol_code], api_name="coding_solution", show_progress="hidden")

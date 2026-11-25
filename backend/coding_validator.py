@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from backend.quiz_validator import QuizValidationError, _norm_text, _too_similar, parse_json
+from backend.quiz_validator import QuizValidationError, _too_similar, option_key, parse_json
 from models.coding_models import BLANK, EDITOR_LANG, LANG_KEY, CodingProblem, IOCase
 from models.quiz_models import DEFAULT_MARKS, Question
 
@@ -25,7 +25,7 @@ def _letter(ans: str, options: list[str]) -> str | None:
     if m:
         return m.group(1).upper()
     for i, o in enumerate(options):
-        if _norm_text(o) == _norm_text(a):
+        if option_key(o) == option_key(a):
             return LETTERS[i]
     return None
 
@@ -78,7 +78,7 @@ def validate_coding_question(raw: dict, idx: int, *, language: str, topic: str, 
         options = [_strip_option_label(o) for o in (raw.get("options") or []) if str(o).strip()]
         if len(options) != 4:
             errs.append(f"{tag}: needs exactly 4 options, got {len(options)}.")
-        elif len({_norm_text(o) for o in options}) != 4:
+        elif len({option_key(o) for o in options}) != 4:
             errs.append(f"{tag}: options must all be different.")
         letter = _letter(answer, options)
         if letter is None:

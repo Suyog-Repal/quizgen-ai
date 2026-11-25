@@ -74,10 +74,24 @@ class Improvement:
         return round(self.combined_marks / self.total_marks * 100, 1) if self.total_marks else 0.0
 
 
+def attempt_chain(history: list[QuizAttempt], root_quiz_id: str) -> list[QuizAttempt]:
+    """Every submitted attempt of one quiz family (original first, then retry rounds in order)."""
+    return sorted((a for a in history if a.quiz.root_quiz_id == root_quiz_id and a.submitted and a.result),
+                  key=lambda a: (a.quiz.round, a.result.submitted_at))
+
+
+def latest_statuses(chain: list[QuizAttempt]) -> dict[str, tuple[str, float]]:
+    """question id -> (status, marks) from the most recent attempt in the chain that contained the question."""
+    latest: dict[str, tuple[str, float]] = {}
+    for a in chain:
+        for it in a.result.items:
+            latest[it.question_id] = (it.status, it.marks_awarded)
+    return latest
+
+
 def improvement(history: list[QuizAttempt], root_quiz_id: str) -> Improvement | None:
     """Compare every submitted attempt of one quiz family against its original. None if there is no retry yet."""
-    chain = sorted((a for a in history if a.quiz.root_quiz_id == root_quiz_id and a.submitted and a.result),
-                   key=lambda a: (a.quiz.round, a.result.submitted_at))
+    chain = attempt_chain(history, root_quiz_id)
     if len(chain) < 2 or chain[0].quiz.round != 0:
         return None
     original = chain[0]
@@ -86,10 +100,7 @@ def improvement(history: list[QuizAttempt], root_quiz_id: str) -> Improvement | 
         r = a.result
         imp.rounds.append(RoundSummary("Original" if a.quiz.round == 0 else f"Retry {a.quiz.round}", r.correct, r.total_questions,
                                        r.marks_obtained, r.total_marks))
-    latest: dict[str, tuple[str, float]] = {}  # question id -> (status, marks) from the most recent attempt containing it
-    for a in chain:
-        for it in a.result.items:
-            latest[it.question_id] = (it.status, it.marks_awarded)
+    latest = latest_statuses(chain)
     for it in original.result.items:
         if it.status in ("incorrect", "partial"):
             imp.originally_wrong += 1

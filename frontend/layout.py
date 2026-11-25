@@ -5,6 +5,8 @@ from html import escape
 
 import gradio as gr
 
+from backend import exporter
+from backend.assistant import StudyAssistant
 from backend.profile_manager import update_profile
 from backend.session_manager import store
 from config import settings
@@ -14,6 +16,8 @@ from backend.coding_generator import CodingGenerator
 from backend.quiz_generator import QuizGenerator
 from backend.rag_pipeline import RAGPipeline
 from backend.short_answer_grader import ShortAnswerGrader
+from frontend.analytics_ui import AnalyticsController, build_analytics_page, wire_analytics
+from frontend.assistant_ui import AssistantController, build_assistant_page, wire_assistant
 from frontend.coding_ui import CodingController, build_coding_page, wire_coding
 from frontend.material_ui import build_material_page
 from frontend.quiz_ui import QuizController, build_generate_form, build_practice_view, view_outputs, wire_quiz
@@ -26,11 +30,11 @@ PAGES = [
     ("material", "📚", "My Study Material"),
     ("practice", "📝", "Practice Quiz"),
     ("coding", "💻", "Coding Challenges"),
+    ("analytics", "📊", "Performance Analytics"),
+    ("assistant", "🤖", "AI Study Assistant"),
     ("settings", "⚙️", "Settings"),
 ]
 TITLES = {key: label for key, _, label in PAGES}
-
-# Sections that are not built yet (Performance Analytics, AI Study Assistant) are deliberately absent from the sidebar.
 
 
 def topbar_html(page: str, name: str) -> str:
@@ -55,7 +59,8 @@ def provider_status_html() -> str:
 
 
 def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | None = None, grader=None,
-              coding_generator: CodingGenerator | None = None, coding_evaluator: CodingEvaluator | None = None) -> gr.Blocks:
+              coding_generator: CodingGenerator | None = None, coding_evaluator: CodingEvaluator | None = None,
+              assistant: StudyAssistant | None = None) -> gr.Blocks:
     pipeline = pipeline or RAGPipeline()
     if grader is None and settings.ai_short_answer_grading:  # approximate AI grading only for short answers keywords cannot settle
         grader = ShortAnswerGrader(lambda: get_provider(None))
@@ -63,7 +68,10 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
     coding_evaluator = coding_evaluator or CodingEvaluator(lambda name: get_provider(name), coding_generator.sandbox)
     quiz_ctl = QuizController(pipeline, generator, grader)
     coding_ctl = CodingController(quiz_ctl, coding_generator, coding_evaluator)
-    with gr.Blocks(title="QuizGen AI") as demo:
+    analytics_ctl = AnalyticsController()
+    assistant_ctl = AssistantController(assistant or StudyAssistant(pipeline))
+    # uploaded files and generated exports held by Gradio are deleted once a session could no longer be alive
+    with gr.Blocks(title="QuizGen AI", delete_cache=(1800, settings.session_ttl_minutes * 60)) as demo:
         sid = gr.State(None)
 
         with gr.Row(elem_id="qg-shell", equal_height=False):
@@ -89,6 +97,9 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
                             qa_gen = gr.Button("✨ Generate a quiz", variant="primary")
                             qa_up = gr.Button("📚 Upload study material")
                             qa_code = gr.Button("💻 Start coding practice")
+                        with gr.Row():
+                            qa_stats = gr.Button("📊 View my analytics")
+                            qa_chat = gr.Button("🤖 Ask the study assistant")
                         stats = gr.HTML()
                         recent = gr.HTML()
 
@@ -101,6 +112,14 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
                     # Coding challenges
                     with gr.Column(visible=False) as pages["coding"]:
                         coding = build_coding_page(sid, coding_ctl)
+
+                    # Performance analytics
+                    with gr.Column(visible=False) as pages["analytics"]:
+                        analytics = build_analytics_page(sid, analytics_ctl)
+
+                    # AI study assistant
+                    with gr.Column(visible=False) as pages["assistant"]:
+                        chat = build_assistant_page(sid, assistant_ctl)
 
                     # Study material (PDF upload, syllabus, RAG explorer)
                     with gr.Column(visible=False) as pages["material"]:
@@ -149,10 +168,12 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
 
         outputs = [sid, topbar, welcome, stats, recent,
                    *[nav_buttons[k] for k in keys], *[pages[k] for k in keys]]
-        for k in keys:
-            nav_buttons[k].click(lambda s, k=k: go(k, s), inputs=sid, outputs=outputs, api_name=f"nav_{k}")
-        for btn, target in ((qa_gen, "generate"), (qa_up, "material"), (qa_code, "coding")):
-            btn.click(lambda s, t=target: go(t, s), inputs=sid, outputs=outputs, api_name=False)
+        nav_events = {k: nav_buttons[k].click(lambda s, k=k: go(k, s), inputs=sid, outputs=outputs, api_name=f"nav_{k}")
+                      for k in keys}
+        quick = {"generate": qa_gen, "material": qa_up, "coding": qa_code, "analytics": qa_stats, "assistant": qa_chat}
+        opened = {}  # page -> the navigation events (sidebar button and dashboard shortcut) that open it
+        for target, btn in quick.items():
+            opened[target] = [btn.click(lambda s, t=target: go(t, s), inputs=sid, outputs=outputs, api_name=False)]
         demo.load(lambda s: go("dashboard", s), inputs=sid, outputs=outputs)
         quiz = wire_quiz(sid, quiz_ctl, gen_form, practice)
 
@@ -173,6 +194,12 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
             trigger.click(quiz.refresh_view[0], inputs=sid, outputs=quiz.refresh_view[1], api_name=False)
         for trigger in (nav_buttons["material"], qa_up):  # show current documents/syllabus when the page opens
             trigger.click(material_refresh, inputs=sid, outputs=material_outputs, api_name=False)
+        # analytics and the assistant refresh after navigation, so they read the session id that navigation just confirmed
+        for page, wired in (("analytics", wire_analytics(sid, analytics_ctl, analytics)),
+                            ("assistant", wire_assistant(sid, assistant_ctl, chat))):
+            fn, inputs, outs = wired.refresh
+            for event in (nav_events[page], *opened[page]):
+                event.then(fn, inputs=inputs, outputs=outs, api_name=False, show_progress="minimal")
 
         def save_profile(session_id, name, level, lang, diff, fmt, goal, expl, subj):
             sess = store.get(session_id)
@@ -194,6 +221,8 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
 
         def reset(session_id):
             sess = store.get(session_id)
+            exporter.discard_exports(sess)
+            assistant_ctl.assistant.clear(sess)  # also discards an answer that is still being written
             sess.reset_all()
             return '<div class="qg-banner ok">Session data cleared.</div>'
 

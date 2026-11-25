@@ -28,6 +28,7 @@ MISTAKE_ADVICE = {
 class TopicStat:
     attempted: int = 0  # distinct problems attempted
     completed: int = 0  # distinct problems completed (verified or AI-assessed)
+    verified: int = 0  # subset of `completed` that was really executed and passed
     quiz_answered: int = 0
     quiz_correct: int = 0
 
@@ -85,6 +86,7 @@ def coding_summary(sess: SessionData) -> CodingSummary:
             st = table.setdefault(key, TopicStat())
             st.attempted += 1
             st.completed += done
+            st.verified += p["verified"]
     # coding quizzes: original attempts only, answered questions only (counting retries would double count)
     for a in sess.quiz_history:
         if isinstance(a, QuizAttempt) and a.result and a.quiz.config.domain == "coding" and a.quiz.round == 0:

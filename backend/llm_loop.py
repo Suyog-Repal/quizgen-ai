@@ -23,11 +23,11 @@ class QuizGenerationError(Exception):
 
 
 def call_llm(provider: BaseProvider, prompt: str, system: str, max_tokens: int, sleep: Callable[[float], None] = time.sleep,
-             temperature: float = 0.4) -> str:
+             temperature: float = 0.4, json_mode: bool = True) -> str:
     """One model call, retrying only on temporary unavailability (503)."""
     for attempt in range(3):
         try:
-            return provider.generate(prompt, system=system, json_mode=True, temperature=temperature, max_tokens=max_tokens)
+            return provider.generate(prompt, system=system, json_mode=json_mode, temperature=temperature, max_tokens=max_tokens)
         except UnavailableError:
             if attempt == 2:
                 raise

@@ -9,6 +9,8 @@ STRONG = 80.0
 WEAK = 60.0
 LEVELS = ["Easy", "Medium", "Hard"]
 MIN_ANSWERED_FOR_ADVICE = 3
+ADVANCE_AT = 85.0
+STEP_DOWN_BELOW = 50.0
 
 
 @dataclass
@@ -58,6 +60,21 @@ def _dominant_level(result: QuizResult, quiz: Quiz) -> str:
     return max(LEVELS, key=lambda l: (counts[l], -LEVELS.index(l)))
 
 
+def recommend_level(level: str, accuracy: float, answered: int) -> tuple[str, bool]:
+    """Shared difficulty-progression rule: returns (next level, whether there was enough evidence to judge).
+
+    Move up at 85%+, move down below 50%, and never change level on fewer than MIN_ANSWERED_FOR_ADVICE answers.
+    """
+    if answered < MIN_ANSWERED_FOR_ADVICE:
+        return level, False
+    i = LEVELS.index(level)
+    if accuracy >= ADVANCE_AT:
+        return LEVELS[min(i + 1, len(LEVELS) - 1)], True
+    if accuracy < STEP_DOWN_BELOW:
+        return LEVELS[max(i - 1, 0)], True
+    return level, True
+
+
 def build_feedback(result: QuizResult, quiz: Quiz) -> Feedback:
     fb = Feedback(topics=topic_scores(result, quiz))
     fb.strong = [t.topic for t in fb.topics if t.answered and t.pct >= STRONG]
@@ -72,20 +89,17 @@ def build_feedback(result: QuizResult, quiz: Quiz) -> Feedback:
     # next difficulty: judged on answered questions, and only when there is enough evidence
     level = _dominant_level(result, quiz)
     acc = (result.correct / result.answered) * 100
-    if result.answered < MIN_ANSWERED_FOR_ADVICE:
-        fb.next_difficulty, fb.enough_data = level, False
+    fb.next_difficulty, enough = recommend_level(level, acc, result.answered)
+    if not enough:
+        fb.enough_data = False
         fb.difficulty_reason = f"Only {result.answered} answered question(s) — too few to change level; stay at {level}."
-    elif acc >= 85 and level != "Hard":
-        fb.next_difficulty = LEVELS[LEVELS.index(level) + 1]
+    elif LEVELS.index(fb.next_difficulty) > LEVELS.index(level):
         fb.difficulty_reason = f"You got {acc:.0f}% of your answered {level} questions right — try {fb.next_difficulty}."
-    elif acc >= 85:
-        fb.next_difficulty = "Hard"
+    elif acc >= ADVANCE_AT:
         fb.difficulty_reason = f"You got {acc:.0f}% right at Hard — keep practising Hard or take a timed Exam Simulation."
-    elif acc < 50 and level != "Easy":
-        fb.next_difficulty = LEVELS[LEVELS.index(level) - 1]
+    elif fb.next_difficulty != level:
         fb.difficulty_reason = f"You got {acc:.0f}% right at {level} — build confidence with {fb.next_difficulty} questions first."
     else:
-        fb.next_difficulty = level
         fb.difficulty_reason = f"{acc:.0f}% at {level} — stay at this level and fix the mistakes below."
 
     # concrete revision pointers from the questions actually answered wrongly

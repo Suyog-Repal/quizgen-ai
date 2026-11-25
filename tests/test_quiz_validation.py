@@ -167,3 +167,17 @@ def test_keyed_option_must_be_distinguishable_in_the_source_not_just_share_a_com
     grounded = mcq(1, options=["Merge Sort", "Quick Sort", "Heap Sort", "Binary Search"], correct_answer="A",
                    explanation="Merge sort divides the array and merges the halves in O(n log n) time.")
     assert check([grounded])[0].correct_answer == "A"                           # an option that IS in the source is accepted
+
+
+@pytest.mark.parametrize("options", [
+    ["(rear + 1) % n", "(rear - 1) % n", "(rear * 1) % n", "rear % n"], ["O(n)", "O(n!)", "O(n^2)", "O(1)"],
+    ["a == b", "a != b", "a <= b", "a >= b"], ["i++", "i--", "++j", "j"]])
+def test_options_differing_only_in_operators_are_distinct(options):
+    from backend.quiz_validator import option_key
+    assert len({option_key(o) for o in options}) == 4
+
+
+@pytest.mark.parametrize("a,b", [("Binary search", "binary search."), ("n + 1", "n+1"), ("`O(n)`", "O(n)"), ("Stack ;", "stack")])
+def test_cosmetic_differences_still_count_as_the_same_option(a, b):
+    from backend.quiz_validator import option_key
+    assert option_key(a) == option_key(b)

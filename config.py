@@ -48,6 +48,10 @@ class Settings:
     sandbox_image_python: str
     sandbox_image_cpp: str
     sandbox_image_java: str
+    chat_history_messages: int
+    chat_history_chars: int
+    chat_context_chars: int
+    chat_max_tokens: int
 
     def key_for(self, provider: str) -> str:
         return {"groq": self.groq_api_key, "gemini": self.gemini_api_key}.get(provider, "")
@@ -82,6 +86,10 @@ def load_settings() -> Settings:
         sandbox_image_python=os.getenv("SANDBOX_IMAGE_PYTHON", "python:3.12-alpine").strip(),
         sandbox_image_cpp=os.getenv("SANDBOX_IMAGE_CPP", "gcc:13").strip(),
         sandbox_image_java=os.getenv("SANDBOX_IMAGE_JAVA", "eclipse-temurin:21-jdk").strip(),
+        chat_history_messages=_int("CHAT_HISTORY_MESSAGES", 8),
+        chat_history_chars=_int("CHAT_HISTORY_CHARS", 5000),
+        chat_context_chars=_int("CHAT_CONTEXT_CHARS", 8000),
+        chat_max_tokens=_int("CHAT_MAX_TOKENS", 2500),
     )
 
 

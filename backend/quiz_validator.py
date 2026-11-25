@@ -48,6 +48,14 @@ def _norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", s.lower())).strip()
 
 
+def option_key(s: str) -> str:
+    """Identity of an answer option. Case, spacing, quoting and closing punctuation are ignored; operators and brackets are
+    NOT, so "(r + 1) % n" and "(r - 1) % n", or "O(n)" and "O(n!)", stay different options."""
+    s = re.sub(r"\s+", " ", str(s).strip().lower()).strip("`\"'“”‘’ ")
+    s = re.sub(r"([a-z]{2}|\))\s*[.;,!?]+$", r"\1", s)  # sentence punctuation after a word, but "n!" keeps its "!"
+    return re.sub(r" ?([^\w ]) ?", r"\1", s)
+
+
 def _words(s: str) -> set[str]:
     return {w for w in _norm_text(s).split() if len(w) >= 4 and w not in _STOP}
 
@@ -136,7 +144,7 @@ def _normalize_mcq_answer(ans, options: list[str]) -> str | None:
     if m:
         return m.group(1).upper()
     for i, o in enumerate(options):  # full option text given instead of a letter
-        if _norm_text(o) == _norm_text(a):
+        if option_key(o) == option_key(a):
             return LETTERS[i]
     return None
 
@@ -181,7 +189,7 @@ def validate_question(raw: dict, idx: int, *, sources: dict[str, SourceRef], chu
         options = [strip_source_labels(_strip_label(o)) for o in (raw.get("options") or []) if str(o).strip()]
         if len(options) != 4:
             errs.append(f"{tag}: an MCQ needs exactly 4 options, got {len(options)}.")
-        elif len({_norm_text(o) for o in options}) != 4:
+        elif len({option_key(o) for o in options}) != 4:
             errs.append(f"{tag}: MCQ options must all be different.")
         letter = _normalize_mcq_answer(answer, options)
         if letter is None:

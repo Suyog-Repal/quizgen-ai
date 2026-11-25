@@ -26,7 +26,7 @@ class SessionData:
     current_problem: Any = None  # CodingWorkspace for the Coding Challenges page
     # Coding, assistant, analytics
     coding_progress: list[dict] = field(default_factory=list)  # one dict per code submission
-    chat_history: list[dict] = field(default_factory=list)
+    chat_history: list[Any] = field(default_factory=list)  # ChatMessage objects, this session only
     activity: list[dict] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
