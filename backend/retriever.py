@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from backend.chat_safety import strip_instructions
 from backend.embedding_service import EmbeddingService
 from backend.vector_store import VectorStore
 from models.document_models import Chunk, SourceRef
@@ -60,7 +61,8 @@ def build_context(results: list[RetrievedChunk], max_chars: int) -> tuple[str, l
         remaining = max_chars - used - len(header) - 2
         if remaining < 200 and parts:
             break
-        body = c.text if len(c.text) <= remaining else c.text[:max(remaining, 0)].rsplit(" ", 1)[0] + " …"
+        text, _ = strip_instructions(c.text)  # documents are data: sentences that command an AI are not passed to a model
+        body = text if len(text) <= remaining else text[:max(remaining, 0)].rsplit(" ", 1)[0] + " …"
         parts.append(f"{header}\n{body}")
         used += len(header) + len(body) + 2
         refs.append(SourceRef(label=label, chunk_id=c.chunk_id, file_name=c.file_name, page=c.page_start, unit=c.unit, topic=c.topic))

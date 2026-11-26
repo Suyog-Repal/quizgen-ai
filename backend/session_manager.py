@@ -1,14 +1,19 @@
 """Server-side session store. Each browser session gets an isolated SessionData."""
 from __future__ import annotations
 
+import logging
+import re
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from config import settings
 from models.profile_models import LearnerProfile
+
+log = logging.getLogger(__name__)
+_SESSION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass
@@ -40,42 +45,67 @@ class SessionData:
 
 
 class SessionStore:
-    def __init__(self, ttl_minutes: int = 120):
+    def __init__(self, ttl_minutes: int = 120, max_sessions: int = 300):
         self._sessions: dict[str, SessionData] = {}
         self._lock = threading.Lock()
         self._ttl = ttl_minutes * 60
+        self._max = max(1, max_sessions)
+        self.on_remove: list[Callable[[SessionData], None]] = []  # e.g. delete the session's exported files
+
+    def _removed(self, sessions: list[SessionData]) -> None:
+        for sess in sessions:
+            for hook in self.on_remove:
+                try:
+                    hook(sess)
+                except Exception:  # noqa: BLE001 - cleanup must not break a request
+                    log.warning("Session cleanup hook failed", exc_info=True)
+
+    def _add(self, sid: str) -> tuple[SessionData, list[SessionData]]:
+        """Caller holds the lock. Evicts the least recently used sessions beyond the limit."""
+        sess = self._sessions[sid] = SessionData(sid)
+        evicted = []
+        while len(self._sessions) > self._max:
+            oldest = min((s for s in self._sessions.values() if s is not sess), key=lambda s: s.last_seen)
+            evicted.append(self._sessions.pop(oldest.session_id))
+        return sess, evicted
 
     def create(self) -> str:
-        sid = uuid.uuid4().hex
         with self._lock:
-            self._sessions[sid] = SessionData(sid)
-        return sid
+            sess, evicted = self._add(uuid.uuid4().hex)
+        self._removed(evicted)
+        return sess.session_id
 
     def get(self, sid: str | None) -> SessionData:
-        """Return the session for `sid`; unknown/expired ids get a *new* session (never someone else's)."""
+        """Return the session for `sid`; unknown or expired ids get a new, empty session (never someone else's).
+
+        Ids come only from server-held UI state, never from the browser, so an expired id is reused: the open tab then stays on
+        one fresh session instead of getting a different one on every click.
+        """
         self.cleanup()
+        evicted: list[SessionData] = []
         with self._lock:
             sess = self._sessions.get(sid or "")
             if sess is None:
-                sess = SessionData(uuid.uuid4().hex)
-                self._sessions[sess.session_id] = sess
+                sess, evicted = self._add(sid if sid and _SESSION_ID.fullmatch(sid) else uuid.uuid4().hex)
             sess.last_seen = time.time()
-            return sess
+        self._removed(evicted)
+        return sess
 
-    def delete(self, sid: str) -> None:
+    def delete(self, sid: str | None) -> None:
         with self._lock:
-            self._sessions.pop(sid, None)
+            sess = self._sessions.pop(sid or "", None)
+        if sess is not None:
+            self._removed([sess])
 
     def cleanup(self) -> int:
         cutoff = time.time() - self._ttl
         with self._lock:
-            stale = [s for s, d in self._sessions.items() if d.last_seen < cutoff]
-            for s in stale:
-                del self._sessions[s]
+            stale = [self._sessions.pop(s) for s, d in list(self._sessions.items()) if d.last_seen < cutoff]
+        self._removed(stale)
         return len(stale)
 
     def __len__(self) -> int:
         return len(self._sessions)
 
 
-store = SessionStore(settings.session_ttl_minutes)
+store = SessionStore(settings.session_ttl_minutes, settings.max_sessions)

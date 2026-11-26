@@ -297,3 +297,32 @@ def test_answering_refreshes_progress_palette_and_jump_label(env):
     header, palette, jump = ctl.on_answer(sid, "B", "")
     assert "1 of 4 answered" in header and "qg-chip-done" in palette
     assert jump["choices"][0][0].startswith("1. ✓") and jump["value"] == 0
+
+
+def test_form_switches_to_the_material_once_it_is_uploaded_and_then_respects_the_choice(embedder, tmp_path):
+    from frontend.material_ui import MaterialController
+    from frontend.quiz_ui import GENERAL
+
+    rag = RAGPipeline(embedder_factory=lambda: embedder)
+    ctl = QuizController(rag, QuizGenerator(rag, lambda n: StubProvider([QUIZ])))
+    sid = session_store.create()
+    assert ctl.form_refresh(sid)[1]["value"] == GENERAL                    # opened before anything was uploaded
+    pdf = tmp_path / "algorithms.pdf"
+    pdf.write_bytes(make_pdf(SAMPLE_PAGES))
+    MaterialController(rag).upload(sid, [str(pdf)])
+    assert ctl.form_refresh(sid)[1]["value"] == ""                         # now "All indexed material"
+    assert "value" not in ctl.form_refresh(sid)[1]                         # later visits keep whatever the student chose
+    sess = session_store.get(sid)
+    rag.remove_document(sess, next(iter(sess.documents)))
+    assert ctl.form_refresh(sid)[1]["value"] == GENERAL
+
+
+def test_saved_profile_defaults_apply_the_next_time_the_form_opens(embedder):
+    rag = RAGPipeline(embedder_factory=lambda: embedder)
+    ctl = QuizController(rag, QuizGenerator(rag, lambda n: StubProvider([QUIZ])))
+    sid = session_store.create()
+    ctl.form_refresh(sid)
+    sess = session_store.get(sid)
+    sess.profile = sess.profile.model_copy(update={"difficulty": "Hard"})
+    sess.indexes.pop("quiz_form_init")                                     # what saving the profile does
+    assert ctl.form_refresh(sid)[4]["value"] == "Hard"

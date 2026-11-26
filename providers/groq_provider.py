@@ -16,7 +16,8 @@ class GroqProvider(BaseProvider):
         super().__init__(api_key, model)
         from groq import Groq
 
-        self._client = Groq(api_key=api_key, max_retries=1, timeout=60)
+        # the client waits for the server's Retry-After on short per-minute limits before giving up
+        self._client = Groq(api_key=api_key, max_retries=2, timeout=60)
 
     def _translate(self, exc: Exception) -> ProviderError:
         import groq

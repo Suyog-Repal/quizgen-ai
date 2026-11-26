@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from backend.coding_analytics import CodingSummary, coding_summary
-from backend.feedback import LEVELS, STRONG, WEAK, recommend_level
+from backend.feedback import ADVANCE_AT, LEVELS, STRONG, WEAK, recommend_level
 from backend.quiz_retry import Improvement, attempt_chain, improvement, latest_statuses
 from backend.session_manager import SessionData
 from models.coding_models import TOPICS
@@ -430,7 +430,7 @@ def _progression(counts: dict[str, tuple[int, int]], unit: str) -> Progression:
             nxt, enough = recommend_level(lvl, correct / n * 100, n)
             if not enough:
                 state = "building"
-            elif correct / n * 100 >= 85:
+            elif correct / n * 100 >= ADVANCE_AT:
                 state = "ready"
             else:
                 state = "struggling" if LEVELS.index(nxt) < LEVELS.index(lvl) else "practising"

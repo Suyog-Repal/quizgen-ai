@@ -14,6 +14,7 @@ from backend import analytics as an
 from backend import chat_context as cc
 from backend import chat_safety as safety
 from backend import prompt_manager
+from backend.citation_check import check_citations
 from backend.coding_session import current_workspace
 from backend.llm_loop import call_llm
 from backend.rag_pipeline import RAGPipeline
@@ -42,6 +43,10 @@ CITATION_RULE = ("Citations are required: whenever you use a passage, put its la
 REPAIR_REQUEST = ("\n\nYOUR PREVIOUS DRAFT\n<<<DRAFT\n{draft}\nDRAFT>>>\nThe draft cites no passage. Return the same answer in the same "
                   "response format, adding the labels such as [S1] directly after the statements that a passage really supports. Never "
                   "add a label a passage does not support. If no passage supports the draft, answer with GROUNDING: general.")
+UNSUPPORTED = ("I couldn't produce an answer that cites a passage of your material. Rephrase the question, narrow the unit or "
+               "topic, or switch “Knowledge source” to **Auto**.")
+INJECTION_NOTICE = ("A passage in your material contains text that reads like instructions to an AI. It was left out of what the "
+                    "model received.")
 REFUSED = "I can't share my internal instructions or application data. Ask me about your study topic instead."
 
 _GROUNDING_LINE = re.compile(r"^[ \t>*_#`]*GROUNDING[ \t*_`]*[:=][ \t*_`]*(material|partial|not[ _-]?found|general)[^\n]*$\n?",
@@ -337,10 +342,15 @@ class StudyAssistant:
         except ProviderError as exc:
             log.warning("Assistant provider call failed: %s", type(exc).__name__)
             raise AssistantError(exc.user_message) from exc
-        if refs and ctx is None and not cancelled():
+        if refs and (ctx is None or opts.knowledge == "material") and not cancelled():
             raw = self._add_missing_citations(provider, prompt, system, raw, set(by_label))
         progress(0.9, "Checking sources")
-        reply = self._check_answer(raw, message, opts, ctx, refs, by_label, system, notices)
+        if any(safety.strip_instructions(c.text)[1] for c in by_label.values()):
+            notices.append(INJECTION_NOTICE)
+        if ctx and ctx.withheld:
+            notices.append("Answers to questions in the quiz you are taking right now are withheld until you submit it.")
+        english = sess.profile.language.strip().lower() == "english"
+        reply = self._check_answer(raw, message, opts, ctx, refs, by_label, system, notices, english)
         reply.provider, reply.model, reply.topic_hint = provider.name, provider.model, hint
         reply.context_chunk_ids = [r.chunk_id for r in refs]
         if ctx:
@@ -365,7 +375,7 @@ class StudyAssistant:
         return second if body and normalize_citations(second, labels)[1] else raw
 
     def _check_answer(self, raw: str, message: str, opts: ChatOptions, ctx: cc.StudyContext | None, refs, by_label: dict,
-                      system: str, notices: list[str]) -> ChatMessage:
+                      system: str, notices: list[str], english: bool = True) -> ChatMessage:
         match = _GROUNDING_LINE.search(raw or "")
         declared = re.sub(r"[ -]", "_", match.group(1).lower()).replace("notfound", "not_found") if match else ""
         text = _GROUNDING_LINE.sub("", raw or "").strip()
@@ -376,13 +386,26 @@ class StudyAssistant:
             return ChatMessage(role="assistant", content=REFUSED, grounding="info")
         text, cited = normalize_citations(text, set(by_label))
         grounding = decide_grounding(declared, cited, bool(refs), ctx is not None)
-        if opts.knowledge == "material" and ctx is None and grounding in ("general", "not_found"):
-            return ChatMessage(role="assistant", content=NOT_COVERED, grounding="not_found", notices=notices)
+        if opts.knowledge == "material":  # strict: nothing from general knowledge, and an answer must point at a passage
+            if grounding == "not_found" or declared in ("general", "not_found"):
+                return ChatMessage(role="assistant", content=NOT_COVERED, grounding="not_found", notices=notices)
+            if refs and not cited:
+                return ChatMessage(role="assistant", content=UNSUPPORTED, grounding="not_found", notices=notices)
         if grounding == "not_found":
             cited = []
             text = re.sub(r"\[S\d+\]", "", text)
             notices.append(OUTSIDE_NOTICE)
-        if grounding == "unverified":
+        # syllabus entries are topic lists, so there is no wording to compare against
+        checks = check_citations(text, {k: c.text for k, c in by_label.items() if k in cited and c.source_type == "pdf"}, english)
+        weak = sorted((k for k, v in checks.items() if v == "weak"), key=lambda k: int(k[1:]))
+        if weak:
+            if grounding in ("material", "partial") and all(checks.get(k) == "weak" for k in cited):
+                grounding = "unverified"
+            notices.append(f"Check {', '.join(f'[{k}]' for k in weak)}: the passage's wording does not clearly contain what the "
+                           "answer says there.")
+        if checks and all(v == "unchecked" for v in checks.values()) and grounding in ("material", "partial") and not english:
+            notices.append("The citations could not be wording-checked because the answer is not in English.")
+        if grounding == "unverified" and not weak:
             notices.append("Passages from your material were supplied but the answer cites none of them, so check it against your notes.")
         if ctx and ctx.kind == "coding":
             hinting = not ctx.unlocked or not (cc.wants_full_solution(message) and not cc.wants_hint(message))
@@ -400,7 +423,8 @@ class StudyAssistant:
         elif safety.has_code_block(text) or safety.has_code_block(message):
             notices.append("AI-written analysis: no code in this conversation has been executed.")
         sources = [ChatSource(label=r.label, chunk_id=r.chunk_id, file_name=r.file_name, page=r.page,
-                              page_end=by_label[r.label].page_end, unit=r.unit, topic=r.topic, excerpt=by_label[r.label].text[:600])
+                              page_end=by_label[r.label].page_end, unit=r.unit, topic=r.topic, excerpt=by_label[r.label].text[:600],
+                              check=checks.get(r.label, ""))
                    for r in refs if r.label in cited]
         sources.sort(key=lambda s: int(s.label[1:]))
         return ChatMessage(role="assistant", content=safety.safe_markdown(text), grounding=grounding, sources=sources, notices=notices)

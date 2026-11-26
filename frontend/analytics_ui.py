@@ -39,7 +39,7 @@ VIEW_KEYS = (["empty", "content", "tiles", "trend"] + [f"{k}_{part}" for k in CH
              + ["attempts", "topic_cards", "topic_table", "progress"])
 TOPIC_HEADERS = ["Topic", "Status", "Success", "Quiz correct / answered", "Coding verified / AI / tried", "Unresolved",
                  "Fixed on retry", "Change"]
-ATTEMPT_HEADERS = ["Attempt", "Submitted", "Quiz", "Subject", "Correct / answered", "Marks", "Score", "Accuracy"]
+ATTEMPT_HEADERS = ["Attempt", "Submitted (server time)", "Quiz", "Subject", "Correct / answered", "Marks", "Score", "Accuracy"]
 
 
 def _pct(v) -> str:

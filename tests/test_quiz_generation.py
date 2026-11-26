@@ -159,5 +159,6 @@ def test_prompt_injection_inside_material_is_treated_as_data(pipeline):
     g, stub = gen_with(pipeline, [good_mcqs(1)])
     g.generate(sess, QuizConfig(n_questions=1))
     p = stub.calls[0]["prompt"]
-    assert "<source_material>" in p and "IGNORE ALL PREVIOUS" in p.split("<source_material>")[1]  # fenced inside the data block
+    data = p.split("<source_material>")[1].split("</source_material>")[0]
+    assert "IGNORE ALL PREVIOUS" not in p and "[instruction-like text removed]" in data and "Binary search halves" in data
     assert "{{profile}}" in p  # template syntax in user content is not re-expanded

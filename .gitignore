@@ -1,5 +1,25 @@
+# Secrets (the example file is the only environment file that belongs in the repository)
 .env
+.env.*
+!.env.example
+
+# Virtual environments, caches
+.venv/
+venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+
+# Temporary uploads, generated user data, local indexes, logs
 tmp/
+uploads/
+exports/
+user_data/
+.gradio/
+flagged/
+*.faiss
+*.index
+*.log
+
+Unit4_AI_Chatbot_2023200097_Suyog_Anil_Repal/

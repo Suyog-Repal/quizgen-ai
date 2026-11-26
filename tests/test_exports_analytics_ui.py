@@ -71,20 +71,45 @@ def test_csv_formula_injection_is_neutralised(evil):
     exporter.discard_exports(sess)
 
 
-def test_non_latin_text_survives_in_csv_and_is_disclosed_in_pdf():
+def pdf_text(path):
+    """Extracted text with ligatures expanded (the layout engine draws "fi" as one glyph)."""
+    flags = fitz.TEXTFLAGS_TEXT & ~fitz.TEXT_PRESERVE_LIGATURES
+    return " ".join("".join(p.get_text(flags=flags) for p in fitz.open(path)).split())
+
+
+def test_hindi_and_marathi_survive_in_csv_and_are_drawn_in_pdf():
     sess = SessionData("x")
+    sess.profile = sess.profile.model_copy(update={"name": "आशा पाटील"})
     take_quiz(sess, [("द्विआधारी खोज", "Easy", RIGHT)], title="मराठी चाचणी")
     assert read(exporter.export_file(sess, "quiz")[0])[0]["title"] == "मराठी चाचणी"
     path, message = exporter.export_file(sess, "pdf")
-    text = "".join(p.get_text() for p in fitz.open(path))
-    assert "non-Latin" in message and "could not be drawn" in text
+    doc = fitz.open(path)
+    fonts = {f[3] for page in doc for f in page.get_fonts()}
+    assert message == "PDF report ready." and any("Devanagari" in f for f in fonts)
+    text = pdf_text(path)
+    # copied text can differ for some shaped letters (a PDF character-mapping limit); correct drawing is what is guaranteed
+    assert "चाचणी" in text and "आशा" in text and "?" not in text and "\ufffd" not in text
+    # the glyphs really are on the page: the line holding the name is not blank
+    page = doc[0]
+    box = page.search_for("Student:")[0]
+    ink = page.get_pixmap(clip=fitz.Rect(box.x1, box.y0, box.x1 + 80, box.y1), dpi=100)
+    assert min(ink.samples) < 120
+    exporter.discard_exports(sess)
+
+
+def test_long_reports_flow_onto_more_pages():
+    sess = SessionData("x")
+    for i in range(60):
+        take_quiz(sess, [(f"Topic {i}", "Easy", RIGHT)], title=f"Quiz number {i}", at=1000 + i * 100)
+    path, _ = exporter.export_file(sess, "pdf")
+    assert len(fitz.open(path)) >= 3 and "Quiz number 59" in pdf_text(path)
     exporter.discard_exports(sess)
 
 
 def test_pdf_report_contains_real_figures(full):
     full.profile.name = "Asha <b>"
     path, _ = exporter.export_file(full, "pdf")
-    text = " ".join("".join(p.get_text() for p in fitz.open(path)).split())
+    text = pdf_text(path)
     for needle in ("Performance Report", "Asha <b>", "Original quizzes attempted", "2 (1 academic, 1 coding)", "Completed, verified by execution",
                    "AI-assessed only", "Quiz history", "Topic-wise performance", "Arrays", "Recommended next steps"):
         assert needle in text, needle

@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from backend import prompt_manager
 from backend.llm_loop import call_llm
-from backend.quiz_validator import QuizValidationError, parse_json
+from backend.quiz_validator import QuizValidationError, _stem_set, parse_json
 from models.document_models import Chunk
 from models.quiz_models import Question
 from providers.base_provider import BaseProvider, ProviderError
@@ -23,13 +24,32 @@ class ReviewUnavailable(Exception):
     """The review could not be completed (provider or parsing problem). Callers continue with deterministic checks only."""
 
 
+def relevant_excerpt(text: str, query: str, limit: int = SOURCE_EXCERPT_CHARS) -> str:
+    """The sentences of a long passage that matter for this question, in reading order, within `limit` characters.
+
+    Sending only the start of a passage made the reviewer call facts from its later half "unsupported".
+    """
+    if len(text) <= limit:
+        return text
+    wanted = _stem_set(query)
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    ranked = sorted(range(len(sentences)), key=lambda i: (-len(wanted & _stem_set(sentences[i])), i))
+    chosen, used = [], 0
+    for i in ranked:
+        if used + len(sentences[i]) + 1 <= limit:
+            chosen.append(i)
+            used += len(sentences[i]) + 1
+    return " ".join(sentences[i] for i in sorted(chosen)) or text[:limit]
+
+
 def _item(q: Question, chunk: Chunk | None) -> dict:
     keyed = q.correct_answer
     if q.type == "mcq" and q.correct_answer in "ABCD" and len(q.options) == 4:
         keyed = f"{q.correct_answer}. {q.options[ord(q.correct_answer) - 65]}"
     return {"id": q.id, "type": q.type, "question": q.question, "code": q.code or None, "options": q.options or None,
             "keyed_answer": keyed, "explanation": q.explanation,
-            "source_excerpt": chunk.text[:SOURCE_EXCERPT_CHARS] if chunk is not None and chunk.source_type == "pdf" else None}
+            "source_excerpt": (relevant_excerpt(chunk.text, f"{q.question} {keyed} {q.explanation}")
+                               if chunk is not None and chunk.source_type == "pdf" else None)}
 
 
 def review_questions(provider: BaseProvider, questions: list[Question], chunks_by_qid: dict[str, Chunk | None]) -> dict[str, list[str]]:

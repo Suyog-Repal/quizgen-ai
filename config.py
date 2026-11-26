@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import logging
 import os
+import traceback
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
+
+from backend.chat_safety import redact_secrets
 
 load_dotenv()
 
@@ -52,6 +55,9 @@ class Settings:
     chat_history_chars: int
     chat_context_chars: int
     chat_max_tokens: int
+    max_session_documents: int
+    max_session_chunks: int
+    max_sessions: int
 
     def key_for(self, provider: str) -> str:
         return {"groq": self.groq_api_key, "gemini": self.gemini_api_key}.get(provider, "")
@@ -81,7 +87,7 @@ def load_settings() -> Settings:
         max_context_chars=_int("MAX_CONTEXT_CHARS", 12000),
         quiz_review=_bool("QUIZ_REVIEW", True),
         ai_short_answer_grading=_bool("AI_SHORT_ANSWER_GRADING", True),
-        code_execution=os.getenv("CODE_EXECUTION", "auto").strip().lower(),
+        code_execution=os.getenv("CODE_EXECUTION", "off").strip().lower(),  # opt in only with a tested sandbox
         sandbox_memory_mb=_int("SANDBOX_MEMORY_MB", 128),
         sandbox_image_python=os.getenv("SANDBOX_IMAGE_PYTHON", "python:3.12-alpine").strip(),
         sandbox_image_cpp=os.getenv("SANDBOX_IMAGE_CPP", "gcc:13").strip(),
@@ -90,12 +96,32 @@ def load_settings() -> Settings:
         chat_history_chars=_int("CHAT_HISTORY_CHARS", 5000),
         chat_context_chars=_int("CHAT_CONTEXT_CHARS", 8000),
         chat_max_tokens=_int("CHAT_MAX_TOKENS", 2500),
+        max_session_documents=_int("MAX_SESSION_DOCUMENTS", 10),
+        max_session_chunks=_int("MAX_SESSION_CHUNKS", 2000),
+        max_sessions=_int("MAX_SESSIONS", 300),
     )
 
 
 settings = load_settings()
 
+class RedactSecrets(logging.Filter):
+    """Keeps configured keys (and anything shaped like a key) out of every log line, including tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+            if record.exc_info:
+                message += "\n" + "".join(traceback.format_exception(*record.exc_info)).rstrip()
+                record.exc_info = record.exc_text = None
+            record.msg, record.args = redact_secrets(message, [settings.groq_api_key, settings.gemini_api_key]), ()
+        except Exception:  # noqa: BLE001 - never lose a log line, but never print it unredacted either
+            record.msg, record.args, record.exc_info = "(a log message could not be formatted)", (), None
+        return True
+
+
 logging.basicConfig(
     level=getattr(logging, settings.log_level, logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(RedactSecrets())

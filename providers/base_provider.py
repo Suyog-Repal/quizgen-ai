@@ -1,6 +1,7 @@
 """Provider abstraction: quiz logic depends only on this interface."""
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 
 
@@ -23,8 +24,17 @@ class AuthError(ProviderError):
     user_message = "The API key was rejected by the provider. Check that it is valid and active."
 
 
+_DAILY_LIMIT = re.compile(r"per day|PerDay|\((?:TPD|RPD)\)|retry in \d+h", re.I)
+
+
 class RateLimitError(ProviderError):
     user_message = "The provider's rate limit was reached. Please wait a moment and try again."
+    daily_message = ("This AI provider's free daily limit (a rate limit) is used up. Switch to the other AI provider, or try "
+                     "again later (it can take up to a day).")
+
+    def __init__(self, detail: str = "", user_message: str | None = None):
+        self.daily = bool(_DAILY_LIMIT.search(detail or ""))
+        super().__init__(detail, user_message or (self.daily_message if self.daily else None))
 
 
 class NetworkError(ProviderError):

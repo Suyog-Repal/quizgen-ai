@@ -45,6 +45,21 @@ def test_tiny_sections_merge_forward_within_unit():
     assert len(chunks) == 1 and chunks[0].text.startswith("Unit 1: Intro") and chunks[0].topic == "Arrays"
 
 
+def test_a_short_titled_section_keeps_its_own_topic_and_page():
+    body = "Round robin gives every ready process a fixed time slice called a quantum of twelve milliseconds in this lab. " * 2
+    blocks = [Block(1, "Unit 3", "", "Unit 3: Scheduling"), Block(1, "Unit 3", "Round Robin", "3.1 Round Robin"),
+              Block(1, "Unit 3", "Round Robin", body), Block(2, "Unit 3", "Shortest Job First", "Shortest job first picks it. " * 20)]
+    chunks = chunk_blocks(blocks, "d", "f", 1000, 100)
+    assert [(c.topic, c.page_start, c.page_end) for c in chunks] == [("Round Robin", 1, 1), ("Shortest Job First", 2, 2)]
+    assert "quantum" in chunks[0].text and "quantum" not in chunks[1].text
+
+
+def test_a_bare_heading_still_merges_into_the_content_after_it():
+    blocks = [Block(1, "Unit 1", "Overview", "1.1 Overview"), Block(1, "Unit 1", "Arrays", "Arrays store items in order. " * 20)]
+    chunks = chunk_blocks(blocks, "d", "f", 1000, 100)
+    assert len(chunks) == 1 and chunks[0].topic == "Arrays"
+
+
 def test_oversized_single_sentence_is_split():
     chunks = chunk_blocks([Block(1, "", "", "word " * 3000)], "d", "f", 100, 10)
     assert len(chunks) > 5 and all(len(c.text) <= 420 for c in chunks)
@@ -249,12 +264,3 @@ def test_missing_embedding_key_and_unsupported_provider():
         get_embedding_service(dataclasses.replace(cfg, gemini_api_key="", embedding_provider="gemini"))
     with pytest.raises(ProviderError):
         get_embedding_service(dataclasses.replace(cfg, embedding_provider="other"))
-
-
-@pytest.mark.skipif(not load_settings().gemini_api_key, reason="GEMINI_API_KEY not set - live embedding test skipped")
-def test_live_gemini_embeddings_rank_related_text_higher():
-    svc = get_embedding_service()
-    docs = svc.embed_documents(["Binary search halves a sorted array.", "Photosynthesis happens in chloroplasts."])
-    q = svc.embed_query("How does binary search work?")
-    sims = docs @ q / (np.linalg.norm(docs, axis=1) * np.linalg.norm(q))
-    assert docs.shape[1] == load_settings().embedding_dim and sims[0] > sims[1]

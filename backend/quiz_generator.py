@@ -7,9 +7,9 @@ import time
 from typing import Callable
 
 from backend import prompt_manager
-from backend.llm_loop import QuizGenerationError, run_validated  # noqa: F401  (re-exported)
+from backend.llm_loop import Batch, QuizGenerationError, collect_questions, shortfall_warnings  # noqa: F401  (re-exported)
 from backend.quiz_reviewer import ReviewUnavailable, review_questions
-from backend.quiz_validator import QuizValidationError, validate_quiz_payload
+from backend.quiz_validator import QuizValidationError, _too_similar, parse_json, validate_question
 from backend.rag_pipeline import RAGPipeline
 from backend.retriever import Scope, scope_chunks
 from backend.session_manager import SessionData
@@ -105,50 +105,82 @@ class QuizGenerator:
                          "Cite the supporting source label for each question.")
         scope_text = ", ".join(x for x in (c.unit, c.topic) if x) or "all provided material"
         system = prompt_manager.load_prompt("master_prompt")
-        prompt = prompt_manager.render(
-            "quiz_generation", n=c.n_questions, subject=c.subject or "(from the material)", scope=scope_text,
-            mode_instructions=_mode_instructions(c), objective=c.objective or "(none)", profile=sess.profile.to_prompt_text(),
-            type_instructions=TYPE_INSTRUCTIONS[c.question_type], difficulty_instructions=DIFFICULTY_INSTRUCTIONS[c.difficulty],
-            grounding_instructions=grounding, context=context,
-            source_rule=("one of the given labels such as \"S1\"" if c.grounded else "an empty string"))
+
+        def prompt_for(n: int) -> str:
+            return prompt_manager.render(
+                "quiz_generation", n=n, subject=c.subject or "(from the material)", scope=scope_text,
+                mode_instructions=_mode_instructions(c), objective=c.objective or "(none)", profile=sess.profile.to_prompt_text(),
+                type_instructions=TYPE_INSTRUCTIONS[c.question_type], difficulty_instructions=DIFFICULTY_INSTRUCTIONS[c.difficulty],
+                grounding_instructions=grounding, context=context,
+                source_rule=("one of the given labels such as \"S1\"" if c.grounded else "an empty string"))
+
         try:
             provider = self._provider(c.provider or None)
         except ProviderError as exc:
             raise QuizGenerationError(exc.user_message) from exc
 
-        max_tokens = min(8000, 700 * c.n_questions + 1000)
-        state = {"status": "passed" if self.cfg.quiz_review else "off", "issues": False, "warnings": []}
+        by_chunk_id = {r.chunk_id: ch for r, ch in zip(sources.values(), chunks.values())}
+        state = {"review_failed": False}
 
-        def validate(raw: str, last: bool):
-            questions = validate_quiz_payload(raw, n=c.n_questions, sources=sources, chunks=chunks, grounded=c.grounded,
-                                              want_type=c.question_type, want_difficulty=c.difficulty)
-            if not self.cfg.quiz_review:
-                return questions
-            by_label = {r.chunk_id: ch for r, ch in zip(sources.values(), chunks.values())}
-            chunk_of = {q.id: by_label.get(q.source.chunk_id) if q.source else None for q in questions}
+        def check(raw: str, accepted: list, need: int) -> Batch:
+            """Format, grounding and quality checks per question, then the second opinion on the survivors."""
+            batch = Batch()
+            candidates, doubts = [], {}
+            for item in parse_json(raw)["questions"]:
+                if len(candidates) == need:
+                    break
+                soft: list[str] | None = [] if self.cfg.quiz_review else None
+                number = len(accepted) + len(candidates) + 1
+                try:
+                    q = validate_question(item, number, sources=sources, chunks=chunks, grounded=c.grounded,
+                                          want_type=c.question_type, want_difficulty=c.difficulty, soft=soft)
+                except QuizValidationError as exc:
+                    batch.errors.extend(exc.errors)
+                    continue
+                if any(_too_similar(q.question, other.question) for other in [*accepted, *candidates]):
+                    batch.errors.append(f"Question {number} duplicates an earlier question; write a different question.")
+                    continue
+                candidates.append(q)
+                if soft:
+                    doubts[q.id] = soft
+            if len(candidates) < need and not batch.errors:
+                batch.errors.append(f"Expected {need} new questions but got {len(candidates)}.")
+            if not self.cfg.quiz_review or not candidates:
+                batch.accepted = candidates
+                return batch
+            chunk_of = {q.id: by_chunk_id.get(q.source.chunk_id) if q.source else None for q in candidates}
             try:
-                problems = review_questions(provider, questions, chunk_of)
+                problems = review_questions(provider, candidates, chunk_of)
             except ReviewUnavailable:
-                state["status"] = "skipped"
-                state["warnings"] = ["The AI consistency review was unavailable; only automatic checks were applied."]
-                return questions
-            flagged = {qid: p for qid, p in problems.items() if p}
-            if not flagged:
-                state["status"] = "repaired" if state["issues"] else "passed"
-                return questions
-            state["issues"] = True
-            if last:  # out of repair attempts: do not show what the reviewer flagged
-                kept = [q for q in questions if q.id not in flagged]
-                if kept:
-                    state["status"] = "filtered"
-                    state["warnings"] = [f"{len(flagged)} question(s) were removed because the AI consistency review found a "
-                                         "possible problem; this quiz has fewer questions than requested."]
-                    return kept
-            raise QuizValidationError([f"Question {qid[1:]}: " + "; ".join(p) for qid, p in flagged.items()])
+                state["review_failed"] = True  # without a second opinion, only questions with no open doubt are usable
+                batch.accepted = [q for q in candidates if q.id not in doubts]
+                batch.errors.extend(e for msgs in doubts.values() for e in msgs)
+                return batch
+            for q in candidates:
+                found = problems.get(q.id)
+                if found:
+                    batch.flagged += 1
+                    batch.errors.append(f"Question {q.id[1:]}: " + "; ".join(found))
+                else:
+                    batch.accepted.append(q)
+            return batch
 
-        questions = run_validated(provider, prompt, system, validate, n=c.n_questions, max_tokens=max_tokens,
-                                  attempts=1 + max(0, self.cfg.max_llm_retries), noun="quiz", sleep=self._sleep, progress=progress)
+        got = collect_questions(provider, system, n=c.n_questions, prompt_for=prompt_for, check=check,
+                                tokens_for=lambda n: min(8000, 700 * n + 1000), retries=self.cfg.max_llm_retries, noun="quiz",
+                                sleep=self._sleep, progress=progress)
+        questions = [q.model_copy(update={"id": f"q{i}"}) for i, q in enumerate(got.questions, 1)]
+        warnings = shortfall_warnings(got, c.n_questions)
+        if not self.cfg.quiz_review:
+            status = "off"
+        elif state["review_failed"]:
+            status = "skipped"
+            warnings.append("The AI consistency review was unavailable for some or all questions; only automatic checks were "
+                            "applied to them.")
+        elif got.flagged and len(questions) < c.n_questions:
+            status = "filtered"
+        else:
+            status = "repaired" if got.had_problems else "passed"
         progress(1.0, "Done")
         title = " – ".join(x for x in (c.subject, c.topic or c.unit) if x) or "Practice quiz"
         return Quiz(title=title, config=c, questions=questions, provider=provider.name, model=provider.model,
-                    syllabus_only=syllabus_only, review_status=state["status"], warnings=state["warnings"])
+                    syllabus_only=syllabus_only, review_status=status, warnings=warnings)

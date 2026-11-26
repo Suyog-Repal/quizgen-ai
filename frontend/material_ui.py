@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from html import escape
+from pathlib import Path
 
 import gradio as gr
 
@@ -19,6 +21,17 @@ SYL_HEADERS = ["Subject", "Unit", "Topics", "Subtopics"]
 
 def banner(msg: str, ok: bool = False) -> str:
     return f'<div class="qg-banner{" ok" if ok else ""}">{msg}</div>'
+
+
+def discard_upload(path: str) -> None:
+    """Delete the web server's temporary copy of an upload once it has been read. Other files are never touched."""
+    root = Path(os.getenv("GRADIO_TEMP_DIR") or Path(tempfile.gettempdir()) / "gradio").resolve()
+    target = Path(path).resolve()
+    if root in target.parents:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass  # the periodic cache purge removes it later
 
 
 def _size(n: int) -> str:
@@ -55,8 +68,13 @@ class MaterialController:
             if not name.lower().endswith(".pdf"):
                 rejected.append(f"{escape(name)}: only PDF files are supported.")
                 continue
-            with open(p, "rb") as fh:
-                files.append((name, fh.read()))
+            try:
+                with open(p, "rb") as fh:
+                    files.append((name, fh.read()))
+            except OSError:
+                rejected.append(f"{escape(name)}: the uploaded file could not be read. Please upload it again.")
+                continue
+            discard_upload(p)
         results = self.rag.add_pdfs(sess, files, progress)
         lines = [f"{'✅' if r.ok else '❌'} {escape(r.message)}" for r in results] + [f"❌ {m}" for m in rejected]
         all_ok = all(r.ok for r in results) and not rejected and all(
@@ -200,7 +218,8 @@ def build_material_page(sid: gr.State, pipeline: RAGPipeline | None = None):
             return fn(*args, progress=lambda f, d="": progress(f, desc=d))
         return run
 
-    up_btn.click(with_progress(ctl.upload), [sid, files], [status, *view_out], show_progress="full", api_name="material_upload")
+    up_btn.click(with_progress(ctl.upload), [sid, files], [status, *view_out], show_progress="full", api_name="material_upload").then(
+        lambda: None, None, files, api_name=False, show_progress="hidden")  # the server copy is gone, so clear the picker
     retry_btn.click(with_progress(ctl.retry), [sid], [status, *view_out], show_progress="full", api_name="material_retry")
     rm_doc_btn.click(ctl.remove_doc, [sid, rm_doc_dd], [status, *view_out], api_name="material_remove_doc")
     add_btn.click(with_progress(ctl.add_unit), [sid, s_subject, s_num, s_title, s_topics, s_sub, s_instr],

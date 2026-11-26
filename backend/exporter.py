@@ -10,11 +10,11 @@ import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
-from xml.sax.saxutils import escape as xml_escape
 
 from backend import analytics as an
-from backend.session_manager import SessionData
+from backend.session_manager import SessionData, store
 from config import settings
 
 EXPORT_ROOT = Path(tempfile.gettempdir()) / "quizgen_exports"
@@ -109,49 +109,43 @@ EXPORTS = {  # key -> (file name, headers, row builder)
 
 
 # ---------------------------------------------------------------- PDF
-def _pdf_report(sess: SessionData) -> tuple[bytes, bool]:
-    """Returns (pdf bytes, True if some characters could not be drawn with the built-in PDF font)."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+# PyMuPDF's layout engine shapes complex scripts and carries its own fonts, so Hindi, Marathi and other text renders
+# correctly on any server without installing system fonts.
+PDF_CSS = """
+body { font-family: sans-serif; font-size: 9pt; color: #0f172a; }
+h1 { font-size: 17pt; text-align: center; margin-bottom: 6pt; }
+h2 { font-size: 12pt; margin-top: 12pt; margin-bottom: 4pt; }
+p { margin: 3pt 0; }
+table { width: 100%; }
+th { text-align: left; background-color: #e0e7ff; padding: 3pt; }
+td { padding: 3pt; border-bottom: 0.5pt solid #cbd5e1; }
+.small { font-size: 8pt; color: #475569; }
+"""
 
-    lossy = [False]
 
-    def clean(value) -> str:
-        text = "—" if value is None else str(value)
-        encoded = text.encode("cp1252", "replace").decode("cp1252")
-        if encoded != text:
-            lossy[0] = True
-        return xml_escape(encoded)
+def _report_html(sess: SessionData) -> str:
+    out: list[str] = []
 
-    styles = getSampleStyleSheet()
-    body, small = styles["BodyText"], styles["BodyText"].clone("small", fontSize=8, leading=10)
-    head = small.clone("head", fontName="Helvetica-Bold", textColor=colors.white)
-    story: list = []
+    def esc(value) -> str:
+        return escape("—" if value is None else str(value))
 
     def h(text):
-        story.append(Spacer(1, 4 * mm))
-        story.append(Paragraph(clean(text), styles["Heading2"]))
+        out.append(f"<h2>{esc(text)}</h2>")
 
-    def p(text, style=body):
-        story.append(Paragraph(clean(text), style))
+    def p(text, cls=""):
+        out.append(f'<p class="{cls}">{esc(text)}</p>')
 
     def table(headers, rows, widths):
-        data = [[Paragraph(clean(x), head) for x in headers]] + [[Paragraph(clean(x), small) for x in r] for r in rows]
-        t = Table(data, colWidths=[w * mm for w in widths], repeatRows=1)
-        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#4f46e5")),
-                               ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f5f7fb")]),
-                               ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e5e9f2")), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-        story.append(t)
+        head = "".join(f'<th style="width:{w}%">{esc(x)}</th>' for x, w in zip(headers, widths))
+        body = "".join("<tr>" + "".join(f"<td>{esc(x)}</td>" for x in r) + "</tr>" for r in rows)
+        out.append(f"<table><tr>{head}</tr>{body}</table>")
 
     pct = lambda v: "—" if v is None else f"{v:.0f}%"  # noqa: E731
     o = an.overview(sess)
     prof = sess.profile
-    story.append(Paragraph("QuizGen AI — Performance Report", styles["Title"]))
+    out.append("<h1>QuizGen AI — Performance Report</h1>")
     p(f"Student: {prof.name} · Level: {prof.level} · Goal: {prof.goal}")
-    p(f"Generated {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}. Covers this browser session only.", small)
+    p(f"Generated {datetime.now().astimezone():%Y-%m-%d %H:%M %Z} (server time). Covers this browser session only.", "small")
 
     h("Overview")
     c = o.coding
@@ -167,7 +161,7 @@ def _pdf_report(sess: SessionData) -> tuple[bytes, bool]:
         ["Completed, verified by execution", c.completed_verified],
         ["Completed, AI-assessed only (not executed)", c.completed_ai],
         ["Practice sessions (quiz attempts + code submissions)", o.practice_sessions],
-    ], [95, 80])
+    ], [60, 40])
     if o.trend:
         p(f"Latest quiz scored {o.trend.latest:.0f}% against an earlier average of {o.trend.earlier_average:.0f}% "
           f"({o.trend.delta:+.0f} points). Different quizzes can differ in difficulty.")
@@ -180,25 +174,25 @@ def _pdf_report(sess: SessionData) -> tuple[bytes, bool]:
         table(["Type", "Submitted", "Quiz", "Correct / answered", "Marks", "Score"],
               [[f"{r.kind} {r.number}", datetime.fromtimestamp(r.submitted_at).strftime("%d %b %H:%M"), r.title,
                 f"{r.tally.correct} / {r.tally.answered}", f"{r.tally.marks:g} / {r.tally.marks_total}", pct(r.tally.score_pct)]
-               for r in rows], [20, 24, 69, 24, 20, 17])
+               for r in rows], [13, 14, 39, 14, 11, 9])
     families = an.retry_families(sess)
     if families:
         h("Improvement on retried quizzes")
         table(["Quiz", "Original", "With latest retry results", "Missed questions now correct"],
               [[f.title, pct(f.improvement.original_pct), pct(f.improvement.combined_pct),
-                f"{f.improvement.fixed} of {f.improvement.originally_wrong}"] for f in families], [75, 25, 40, 35])
+                f"{f.improvement.fixed} of {f.improvement.originally_wrong}"] for f in families], [43, 15, 22, 20])
     diff = an.difficulty_performance(sess)
     if diff:
         h("Difficulty-wise performance")
         table(["Difficulty", "Correct / answered", "Accuracy"],
-              [[k, f"{t.correct} / {t.answered}", pct(t.accuracy)] for k, t in diff.items()], [60, 60, 40])
+              [[k, f"{t.correct} / {t.answered}", pct(t.accuracy)] for k, t in diff.items()], [40, 35, 25])
     topics = an.topic_analysis(sess)
     if topics:
         h("Topic-wise performance")
         table(["Topic", "Status", "Success", "Quiz correct / answered", "Problems verified / AI / tried", "Unresolved"],
               [[t.topic, an.STATUS_LABELS[t.status], pct(t.success_pct), f"{t.quiz.correct} / {t.quiz.answered}",
                 f"{t.coding_verified} / {t.coding_ai} / {t.coding_attempted}", t.unresolved] for t in topics],
-              [52, 28, 18, 28, 30, 20])
+              [30, 17, 10, 15, 17, 11])
     mistakes = an.frequent_mistakes(sess)
     if mistakes.topics or mistakes.coding:
         h("Frequently incorrect")
@@ -215,13 +209,30 @@ def _pdf_report(sess: SessionData) -> tuple[bytes, bool]:
     p("Quiz difficulty: " + an.quiz_progression(sess).reason)
     if c.has_data:
         p("Coding difficulty: " + an.coding_progression(sess).reason)
-    if lossy[0]:
-        p("Note: some characters could not be drawn with the PDF font and appear as '?'. The CSV exports keep the full text.", small)
+    return "".join(out)
 
-    out = io.BytesIO()
-    SimpleDocTemplate(out, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=14 * mm, bottomMargin=14 * mm,
-                      title="QuizGen AI Performance Report").build(story)
-    return out.getvalue(), lossy[0]
+
+def _pdf_report(sess: SessionData) -> bytes:
+    import fitz  # PyMuPDF
+
+    story = fitz.Story(html=_report_html(sess), user_css=PDF_CSS)
+    buffer = io.BytesIO()
+    writer = fitz.DocumentWriter(buffer)
+    page = fitz.paper_rect("a4")
+    area = page + (45, 45, -45, -45)
+    more = 1
+    while more:
+        device = writer.begin_page(page)
+        more, _ = story.place(area)
+        story.draw(device)
+        writer.end_page()
+    writer.close()
+    doc = fitz.open("pdf", buffer.getvalue())
+    doc.set_metadata({"title": "QuizGen AI Performance Report", "producer": "QuizGen AI"})
+    doc.subset_fonts()
+    data = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    return data
 
 
 # ---------------------------------------------------------------- files
@@ -253,6 +264,9 @@ def _folder(sess: SessionData) -> Path:
     return Path(folder)
 
 
+store.on_remove.append(discard_exports)  # expired, evicted and closed sessions take their exported files with them
+
+
 class NothingToExport(Exception):
     """Raised with a student-safe explanation."""
 
@@ -262,10 +276,10 @@ def export_file(sess: SessionData, kind: str) -> tuple[str, str]:
     if kind == "pdf":
         if not an.overview(sess).has_data:
             raise NothingToExport("There are no results to report yet. Submit a quiz or a coding solution first.")
-        data, lossy = _pdf_report(sess)
+        data = _pdf_report(sess)
         path = _folder(sess) / "quizgen_performance_report.pdf"
         path.write_bytes(data)
-        return str(path), "PDF report ready." + (" Some non-Latin characters appear as '?' (CSV keeps them)." if lossy else "")
+        return str(path), "PDF report ready."
     name, headers, builder = EXPORTS[kind]
     rows = builder(sess)
     if not rows:

@@ -60,11 +60,14 @@ class QuizController:
         sess.indexes["quiz_form_init"] = True
         p = sess.profile
         has_material = len(self.rag.store(sess)) > 0
+        # switch the material choice when study material first appears (or all of it goes), otherwise keep the student's choice
+        changed = first or has_material != sess.indexes.get("quiz_form_material")
+        sess.indexes["quiz_form_material"] = has_material
         providers = self._providers()
         default_provider = settings.llm_provider if settings.llm_provider in dict((v, l) for l, v in providers) else providers[0][1]
         return (
             NOOP(value=p.subject) if (first and p.subject) else NOOP(),
-            NOOP(choices=self._materials(sess), value=("" if has_material else GENERAL)) if first else NOOP(choices=self._materials(sess)),
+            NOOP(choices=self._materials(sess), value=("" if has_material else GENERAL)) if changed else NOOP(choices=self._materials(sess)),
             NOOP(choices=[("All units", "")], value="") if first else NOOP(),
             NOOP(choices=[("All topics", "")], value="") if first else NOOP(),
             NOOP(value=p.difficulty) if first else NOOP(),
@@ -100,7 +103,11 @@ class QuizController:
         qs.start_attempt(sess, quiz)
         timed = sess.current_quiz.time_limit_s
         note = f" Time limit: {timed // 60} min." if timed else ""
-        return banner(f"Quiz ready: {len(quiz.questions)} questions.{note}", True), True, *self.view(sess)
+        got = len(quiz.questions)
+        if got < cfg.n_questions:  # say it plainly; the reason is shown with the quiz
+            return banner(f"Quiz ready with {got} of the {cfg.n_questions} questions you asked for. "
+                          f"{escape(' '.join(quiz.warnings))}{note}"), True, *self.view(sess)
+        return banner(f"Quiz ready: {got} questions.{note}", True), True, *self.view(sess)
 
     # ------------------------------------------------------------------ quiz view
     def view(self, sess: SessionData, confirm: bool = False, msg: str = "") -> tuple:

@@ -21,7 +21,7 @@ from backend import prompt_manager
 from backend.code_sandbox import MAX_CODE_CHARS, Sandbox
 from backend.llm_loop import call_llm
 from backend.quiz_evaluator import normalize_output
-from backend.quiz_validator import QuizValidationError, parse_json
+from backend.quiz_validator import QuizValidationError
 from models.coding_models import (BLANK, LANG_KEY, MISTAKE_TAGS, AIReview, CodingEvaluation, CodingProblem, StaticReport,
                                   TestOutcome)
 from providers.base_provider import BaseProvider, ProviderError
@@ -159,7 +159,9 @@ class CodingEvaluator:
             elif res.compile_error:
                 out.append(TestOutcome(**base, status="error", detail="Compilation failed:\n" + res.stderr.strip()[:800]))
             elif res.exit_code not in (0, None):
-                out.append(TestOutcome(**base, status="error", detail="Runtime error:\n" + res.stderr.strip()[-600:]))
+                # error output can echo the input, so it is shown for sample tests only
+                detail = "Runtime error:\n" + res.stderr.strip()[-600:] if show else "Runtime error on a hidden test."
+                out.append(TestOutcome(**base, status="error", detail=detail))
             elif normalize_output(res.stdout) == normalize_output(t.expected_output):
                 out.append(TestOutcome(**base, status="passed", actual=res.stdout.strip()[:300] if show else "",
                                        expected=t.expected_output[:300] if show else ""))
@@ -172,7 +174,9 @@ class CodingEvaluator:
     def _ai_review(self, problem: CodingProblem, language: str, code: str, static: StaticReport) -> tuple[AIReview | None, str]:
         if self._provider is None:
             return None, "AI review is not configured."
-        tests = "\n".join(f"{i}. stdin={t.input!r} => stdout={t.expected_output!r}" for i, t in enumerate(problem.tests[:6], 1))
+        # only sample tests: the review is shown to the student, so it must never see (and quote) hidden ones
+        visible = [t for t in problem.tests if not t.hidden][:6]
+        tests = "\n".join(f"{i}. stdin={t.input!r} => stdout={t.expected_output!r}" for i, t in enumerate(visible, 1)) or "(none)"
         static_txt = json.dumps({"syntax_error": static.syntax_error, "issues": static.issues, "signals": static.signals}, ensure_ascii=False)
         try:
             provider = self._provider(None)

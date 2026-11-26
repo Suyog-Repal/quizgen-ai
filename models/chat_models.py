@@ -22,6 +22,7 @@ class ChatSource(BaseModel):
     unit: str = ""
     topic: str = ""
     excerpt: str = ""
+    check: Literal["", "match", "weak", "unchecked"] = ""  # wording check of the citing sentence against this passage
 
 
 class ChatMessage(BaseModel):

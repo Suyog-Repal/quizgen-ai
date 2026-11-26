@@ -13,7 +13,7 @@ from backend.session_manager import SessionData
 from backend.syllabus_processor import syllabus_chunks
 from backend.vector_store import VectorStore
 from config import Settings, settings as default_settings
-from models.document_models import SYLLABUS_DOC_ID, SourceRef, SyllabusUnit
+from models.document_models import SYLLABUS_DOC_ID, SourceRef
 from providers.base_provider import ProviderError
 
 log = logging.getLogger(__name__)
@@ -68,9 +68,18 @@ class RAGPipeline:
             if doc.doc_id in sess.documents:
                 results.append(IngestResult(name, False, f"'{name}' is already loaded (identical content).", doc.doc_id))
                 continue
+            if len(sess.documents) >= self.cfg.max_session_documents:
+                results.append(IngestResult(name, False, f"'{name}' was not added: a session can hold at most "
+                                            f"{self.cfg.max_session_documents} documents. Remove one first."))
+                continue
             doc.chunks = chunk_document(doc, blocks, self.cfg)
             if not doc.chunks:
                 results.append(IngestResult(name, False, f"'{name}' produced no usable text chunks."))
+                continue
+            loaded = sum(len(d.chunks) for d in sess.documents.values())
+            if loaded + len(doc.chunks) > self.cfg.max_session_chunks:
+                results.append(IngestResult(name, False, f"'{name}' was not added: it would exceed this session's limit of "
+                                            f"{self.cfg.max_session_chunks} text passages. Remove a document or upload a shorter one."))
                 continue
             sess.documents[doc.doc_id] = doc
             progress(base, f"Embedding {name}")

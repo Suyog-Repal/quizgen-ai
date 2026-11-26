@@ -81,9 +81,24 @@ def _stem_set(text: str) -> set[str]:
     return {w for w in _stems(text) if len(w) >= 3 and w not in _STOP}
 
 
+_NEGATED = re.compile(r"\b(not|except|never|incorrect|false|least|cannot|isn't|doesn't|don't)\b", re.I)
+SHORT_TERM_WORDS = 3  # a keyed option this short is a name or term, which must literally come from the source
+
+
+def _support(text: str, source: str) -> float:
+    """Share of the text's content word stems found in the source (1.0 when there is nothing to check)."""
+    words = _stem_set(text)
+    return len(words & _stem_set(source)) / len(words) if words else 1.0
+
+
 def quality_problems(qtype: str, text: str, options: list[str], answer: str, explanation: str,
-                     chunk: Chunk | None, tag: str) -> list[str]:
-    """Deterministic checks for ambiguity, source support and explanation/key agreement."""
+                     chunk: Chunk | None, tag: str, soft: list[str] | None = None) -> list[str]:
+    """Deterministic checks for ambiguity, source support and explanation/key agreement.
+
+    Word matching cannot judge a paraphrased answer or a "which is NOT" question. When `soft` is given, those particular
+    findings are put there instead: the caller must then have an independent review confirm the question, or reject it.
+    Without `soft` they are ordinary errors.
+    """
     errs: list[str] = []
     if qtype == "mcq" and len(options) == 4 and answer in "ABCD":
         for o in options:
@@ -108,9 +123,11 @@ def quality_problems(qtype: str, text: str, options: list[str], answer: str, exp
             ans_text = answer
         else:
             ans_text = ""
-        words = _words(ans_text)
-        if len(words) >= 3 and len(words & _words(chunk.text)) / len(words) < 0.25:
-            errs.append(f"{tag}: the keyed answer is not supported by the cited source; base the answer on the source text.")
+        negated = qtype == "mcq" and bool(_NEGATED.search(text))
+        deferred = errs if soft is None else soft
+        if len(_stem_set(ans_text)) >= 3 and _support(ans_text, chunk.text) < 0.25:
+            (deferred if negated else errs).append(
+                f"{tag}: the keyed answer is not supported by the cited source; base the answer on the source text.")
         elif qtype == "mcq" and len(options) == 4 and answer in "ABCD":
             # The keyed option's *distinguishing* words (those not shared with the other options) must appear in the source.
             # Otherwise an answer like "Heap Sort" would pass on the shared word "sort" although the source never mentions heaps.
@@ -118,7 +135,8 @@ def quality_problems(qtype: str, text: str, options: list[str], answer: str, exp
             key = stems["ABCD".index(answer)]
             distinct = {w for w in key if sum(w in st for st in stems) == 1 and len(w) >= 4}
             if distinct and not (distinct & _stem_set(chunk.text)):
-                errs.append(f"{tag}: the keyed answer ({', '.join(sorted(distinct))}) does not appear in the cited source; "
+                sentence = len(ans_text.split()) > SHORT_TERM_WORDS
+                (deferred if negated or sentence else errs).append(f"{tag}: the keyed answer ({', '.join(sorted(distinct))}) does not appear in the cited source; "
                             "base the answer on the source text.")
     return errs
 
@@ -163,8 +181,11 @@ def _clean_list(v) -> list[str]:
 
 
 def validate_question(raw: dict, idx: int, *, sources: dict[str, SourceRef], chunks: dict[str, Chunk],
-                      grounded: bool, want_type: str, want_difficulty: str) -> Question:
-    """Validate one raw question dict -> Question. Raises QuizValidationError listing every problem."""
+                      grounded: bool, want_type: str, want_difficulty: str, soft: list[str] | None = None) -> Question:
+    """Validate one raw question dict -> Question. Raises QuizValidationError listing every problem.
+
+    See quality_problems for `soft`: findings placed there must be cleared by an independent review before the question is used.
+    """
     tag = f"Question {idx}"
     errs: list[str] = []
     if not isinstance(raw, dict):
@@ -212,7 +233,8 @@ def validate_question(raw: dict, idx: int, *, sources: dict[str, SourceRef], chu
         if len(answer) < 5:
             errs.append(f"{tag}: a short_answer question needs a model answer.")
         key_points = _clean_list(raw.get("key_points"))
-        if not 2 <= len(key_points) <= 6:
+        key_points = key_points[:6]  # extra points are trimmed; fewer than two cannot be scored
+        if len(key_points) < 2:
             errs.append(f"{tag}: a short_answer question needs 2-6 key_points.")
 
     explanation = strip_source_labels(str(raw.get("explanation") or "").strip())
@@ -243,14 +265,19 @@ def validate_question(raw: dict, idx: int, *, sources: dict[str, SourceRef], chu
             chunk = chunks[label]
             topic, unit = chunk.topic or topic, chunk.unit or unit  # trust the retrieved metadata over the model
             if chunk.source_type == "pdf":
-                shared = _words(text + " " + answer + " " + " ".join(options)) & _words(chunk.text)
+                shared = _stem_set(text + " " + answer + " " + " ".join(options)) & _stem_set(chunk.text)
                 if len(shared) < 2:
                     errs.append(f"{tag}: the question does not match the content of its cited source {label}.")
                 if qtype == "fill_blank" and answer and _norm_text(answer) not in _norm_text(chunk.text):
                     errs.append(f"{tag}: the blank's answer '{answer}' does not appear in cited source {label}.")
     chunk_for_check = chunks.get(str(raw.get("source") or "").strip().strip("[]").upper()) if grounded else None
     if not errs:
-        errs.extend(quality_problems(qtype, text, options, answer, explanation, chunk_for_check, tag))
+        errs.extend(quality_problems(qtype, text, options, answer, explanation, chunk_for_check, tag, soft))
+        if errs and chunk_for_check is not None and any("source" in e for e in errs):
+            keyed = options[ord(answer) - 65] if qtype == "mcq" else answer
+            better = [label for label, c in chunks.items() if c is not chunk_for_check and _support(keyed, c.text) >= 0.75]
+            if better:  # help the repair: never re-point the citation automatically
+                errs.append(f"{tag}: passage {better[0]} appears to contain that answer; cite it only if the question is about it.")
     if errs:
         raise QuizValidationError(errs)
 

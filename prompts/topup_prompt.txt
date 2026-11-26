@@ -1,0 +1,8 @@
+ADDITIONAL REQUEST
+Some questions in your previous response could not be accepted. Problems found:
+{{errors}}
+
+These questions are already accepted. Do NOT repeat or rephrase them:
+{{accepted}}
+
+Return a JSON object with exactly {{n}} NEW question(s) that avoid the problems listed above. Output JSON only.

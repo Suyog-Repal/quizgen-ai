@@ -6,7 +6,8 @@ import re
 from models.document_models import Chunk
 
 CHARS_PER_TOKEN = 4
-MIN_SECTION_CHARS = 300  # smaller sections are merged into the following section of the same unit
+MIN_SECTION_CHARS = 300  # smaller untitled or heading-only sections are merged into the following section of the same unit
+HEADING_ONLY_CHARS = 100  # a titled section shorter than this has no real content of its own
 _SENT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"'])")
 
 
@@ -47,7 +48,8 @@ def chunk_blocks(blocks, doc_id: str, file_name: str, chunk_size: int = 1000, ov
         else:
             groups.append({"unit": b.unit, "topic": b.topic, "blocks": [b]})
 
-    # 2) merge tiny groups forward into the next group of the same unit
+    # 2) merge unit introductions and bare headings forward into the next group of the same unit. A titled section with text of
+    #    its own stays separate however short: merging it would file its facts under the next topic's name and page range.
     merged: list[dict] = []
     carry: list = []
     for i, g in enumerate(groups):
@@ -55,7 +57,8 @@ def chunk_blocks(blocks, doc_id: str, file_name: str, chunk_size: int = 1000, ov
         carry = []
         size = sum(len(b.text) for b in g_blocks)
         nxt = groups[i + 1] if i + 1 < len(groups) else None
-        if size < MIN_SECTION_CHARS and nxt and nxt["unit"] == g["unit"]:
+        no_content = not g["topic"] or sum(len(b.text) for b in g["blocks"]) < HEADING_ONLY_CHARS
+        if no_content and size < MIN_SECTION_CHARS and nxt and nxt["unit"] == g["unit"]:
             carry = g_blocks
             continue
         merged.append({"unit": g["unit"], "topic": g["topic"], "blocks": g_blocks})

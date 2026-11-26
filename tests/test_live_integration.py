@@ -211,7 +211,7 @@ def _chat(bot, sess, message, **options):
         try:
             return bot.ask(sess, message, ChatOptions(**options))
         except AssistantError as exc:
-            if exc.user_message not in (RateLimitError.user_message, UnavailableError.user_message):
+            if exc.user_message not in (RateLimitError.user_message, RateLimitError.daily_message, UnavailableError.user_message):
                 raise
             if attempt == 3:
                 pytest.skip(f"provider rate limit / availability: {exc.user_message}")
@@ -307,3 +307,61 @@ def test_live_provider_switch_keeps_the_conversation():
     _chat(bot, sess, "Explain what a hash table is in two sentences.", provider="groq")
     b = _chat(bot, sess, "Explain that again more simply.", provider="gemini")
     assert b.provider == "gemini" and "hash" in b.content.lower(), b.content
+
+
+# ====================================================================== Cycle 5: larger quizzes, multiple documents, other languages
+@needs_gemini
+@pytest.mark.parametrize("provider", ["groq", "gemini"])
+def test_live_ten_question_quiz_from_two_documents_reaches_the_count_or_says_why(provider):
+    """More questions than one request may carry on a free tier: they must arrive in batches, grounded and distinct."""
+    from backend.quiz_generator import QuizGenerator, QuizGenerationError
+    from models.quiz_models import QuizConfig
+    _need(provider)
+    rag, sess = RAGPipeline(), SessionData("live-ten")
+    results = rag.add_pdfs(sess, [("algorithms.pdf", make_pdf(SAMPLE_PAGES)), ("ds_lab_notes.pdf", make_pdf(LAB_PAGES))])
+    assert all(r.ok for r in results), [r.message for r in results]
+    try:
+        quiz = QuizGenerator(rag).generate(sess, QuizConfig(subject="Data Structures", n_questions=10, question_type="mcq", provider=provider))
+    except QuizGenerationError as exc:
+        if "rate limit" in exc.user_message.lower():
+            pytest.skip(f"{provider} rate limit before any question passed")
+        raise
+    got = len(quiz.questions)
+    print(f"\n{provider}: {got}/10 questions, review={quiz.review_status}, warnings={quiz.warnings}")
+    if got < 10 and any("rate limit" in w.lower() for w in quiz.warnings):
+        pytest.skip(f"{provider} rate limit stopped generation at {got}/10; the quiz said so")
+    assert got >= 7, quiz.warnings
+    assert got == 10 or quiz.warnings                                   # a shorter quiz always explains itself
+    assert len({q.question for q in quiz.questions}) == got and [q.id for q in quiz.questions] == [f"q{i}" for i in range(1, got + 1)]
+    assert {q.source.file_name for q in quiz.questions} <= {"algorithms.pdf", "ds_lab_notes.pdf"}
+    assert all(len(q.options) == 4 and q.correct_answer in "ABCD" and "banana" not in (q.question + q.explanation).lower()
+               for q in quiz.questions)
+
+
+@needs_gemini
+@pytest.mark.parametrize("provider", ["groq", "gemini"])
+def test_live_citations_match_and_a_hindi_follow_up_stays_on_the_same_passages(provider):
+    import re
+    from backend.assistant import StudyAssistant
+    _need(provider)
+    rag, sess = RAGPipeline(), SessionData("live-hi")
+    assert rag.add_pdfs(sess, [("ds_lab_notes.pdf", make_pdf(LAB_PAGES))])[0].ok
+    bot = StudyAssistant(rag)
+    a = _chat(bot, sess, "What is the capacity of the Pelican Stack and what error does a full one raise?", provider=provider,
+              knowledge="material")
+    assert "37" in a.content and a.sources and any(s.check == "match" for s in a.sources), (a.grounding, a.content, a.sources)
+    sess.profile = sess.profile.model_copy(update={"language": "Hindi"})
+    b = _chat(bot, sess, "इसे फिर से सरल भाषा में समझाओ", provider=provider)
+    assert b.context_chunk_ids == a.context_chunk_ids
+    assert len(re.findall(r"[\u0900-\u097F]", b.content)) > 40 and "37" in b.content.replace("३७", "37"), b.content
+
+
+@needs_gemini
+def test_live_gemini_embeddings_rank_related_text_higher():
+    import numpy as np
+    from backend.embedding_service import get_embedding_service
+    svc = get_embedding_service()
+    docs = svc.embed_documents(["Binary search halves a sorted array.", "Photosynthesis happens in chloroplasts."])
+    q = svc.embed_query("How does binary search work?")
+    sims = docs @ q / (np.linalg.norm(docs, axis=1) * np.linalg.norm(q))
+    assert docs.shape[1] == settings.embedding_dim and sims[0] > sims[1]

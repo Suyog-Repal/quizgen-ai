@@ -5,7 +5,7 @@ import json
 import re
 
 from backend.quiz_validator import QuizValidationError, _too_similar, option_key, parse_json
-from models.coding_models import BLANK, EDITOR_LANG, LANG_KEY, CodingProblem, IOCase
+from models.coding_models import BLANK, LANG_KEY, CodingProblem, IOCase
 from models.quiz_models import DEFAULT_MARKS, Question
 
 MAX_CODE = 3000

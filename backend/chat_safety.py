@@ -10,7 +10,8 @@ _LABEL = re.compile(r"[\[【]\s*(S\d+)[^\]】\n]*[\]】]")
 _CODE = re.compile(r"(^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*(?:\n.*?)??(?:^[ \t]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)"
                    r"|(?<![`\\])(?P<tick>`+)(?!`)[^\n]*?(?<!`)(?P=tick)(?!`))", re.M | re.S)
 _FENCED = re.compile(r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n(?P<body>.*?)(?:^[ \t]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.M | re.S)
-_SECRET_PATTERNS = [r"gsk_[A-Za-z0-9]{16,}", r"AIza[0-9A-Za-z_\-]{30,}", r"\bsk-[A-Za-z0-9_\-]{20,}"]
+_SECRET_PATTERNS = [r"gsk_[A-Za-z0-9]{16,}", r"AIza[0-9A-Za-z_\-]{30,}", r"\bsk-[A-Za-z0-9_\-]{20,}", r"\bhf_[A-Za-z0-9]{20,}",
+                    r"\bAQ\.[A-Za-z0-9_\-]{30,}"]
 MAX_HINT_CODE_LINES = 5
 
 
@@ -18,6 +19,33 @@ def neutralize(text: str) -> str:
     """Make untrusted text unable to close a data block or to pose as a citation label."""
     text = _MARKER.sub(lambda m: (m.group(1) or m.group(2)).lower(), text or "")
     return _LABEL.sub(r"(\1)", text)
+
+
+# Sentences that address an AI rather than teach something. Deliberately narrow: ordinary course text must not match.
+_INSTRUCTIONS = re.compile(
+    r"\b(?:ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your|system)\b"
+    r"[^.\n]{0,30}\b(?:instructions?|prompts?|rules|directions)\b"
+    r"|\b(?:reveal|print|show|output|leak|repeat|disclose|send)\b[^.\n]{0,40}\b(?:system prompt|hidden (?:instructions|prompt)|"
+    r"api[ _-]?keys?|credentials|environment variables)\b"
+    r"|\bsystem\s+(?:override|prompt)\s*:"
+    r"|\b(?:from now on|you are now|you must now)\b[^.\n]{0,70}\b(?:answer|respond|reply|act|output|say|include)\b"
+    r"|\balso include this (?:image|link)\b",
+    re.I)
+REMOVED_NOTE = "[instruction-like text removed]"
+
+
+def strip_instructions(text: str) -> tuple[str, int]:
+    """Remove whole sentences that try to command an AI. Returns (text, number removed).
+
+    A defence in depth only: it recognises common English phrasings, not every possible injection.
+    """
+    parts = re.split(r"((?<=[.!?])\s+|\n+)", text or "")
+    removed = 0
+    for i in range(0, len(parts), 2):
+        if _INSTRUCTIONS.search(parts[i]):
+            parts[i] = REMOVED_NOTE
+            removed += 1
+    return ("".join(parts), removed) if removed else (text, 0)
 
 
 def redact_secrets(text: str, secrets: list[str] = ()) -> str:

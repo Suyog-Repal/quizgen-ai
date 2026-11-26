@@ -10,7 +10,7 @@ from backend.assistant import StudyAssistant
 from backend.profile_manager import update_profile
 from backend.session_manager import store
 from config import settings
-from frontend.dashboard import empty_state, render_dashboard
+from frontend.dashboard import render_dashboard
 from backend.coding_evaluator import CodingEvaluator
 from backend.coding_generator import CodingGenerator
 from backend.quiz_generator import QuizGenerator
@@ -72,7 +72,7 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
     assistant_ctl = AssistantController(assistant or StudyAssistant(pipeline))
     # uploaded files and generated exports held by Gradio are deleted once a session could no longer be alive
     with gr.Blocks(title="QuizGen AI", delete_cache=(1800, settings.session_ttl_minutes * 60)) as demo:
-        sid = gr.State(None)
+        sid = gr.State(None, delete_callback=store.delete)  # closing the tab eventually frees the session's data
 
         with gr.Row(elem_id="qg-shell", equal_height=False):
             # ---------------- sidebar ----------------
@@ -208,6 +208,7 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
                                               question_format=fmt, goal=goal, explanation_style=expl, subject=(subj or "").strip())
             except ValueError as exc:
                 return f'<div class="qg-banner">Could not save: {escape(str(exc))}</div>', gr.update()
+            sess.indexes.pop("quiz_form_init", None)  # the quiz form picks up the new defaults next time it opens
             return '<div class="qg-banner ok">Profile saved for this session.</div>', topbar_html("settings", sess.profile.name)
 
         save_btn.click(save_profile, [sid, p_name, p_level, p_lang, p_diff, p_fmt, p_goal, p_expl, p_subj], [save_msg, topbar])
@@ -224,8 +225,11 @@ def build_app(pipeline: RAGPipeline | None = None, generator: QuizGenerator | No
             exporter.discard_exports(sess)
             assistant_ctl.assistant.clear(sess)  # also discards an answer that is still being written
             sess.reset_all()
-            return '<div class="qg-banner ok">Session data cleared.</div>'
+            p = sess.profile  # show the defaults again, not the values that were just cleared
+            return ('<div class="qg-banner ok">Session data cleared.</div>', topbar_html("settings", p.name), "", p.name, p.level,
+                    p.language, p.difficulty, p.question_format, p.goal, p.explanation_style, p.subject)
 
-        reset_btn.click(reset, inputs=sid, outputs=reset_msg)
+        reset_btn.click(reset, inputs=sid, outputs=[reset_msg, topbar, save_msg, p_name, p_level, p_lang, p_diff, p_fmt, p_goal,
+                                                    p_expl, p_subj])
 
     return demo

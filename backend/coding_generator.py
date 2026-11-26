@@ -8,12 +8,12 @@ from typing import Callable
 
 from backend import prompt_manager
 from backend.code_sandbox import Sandbox, get_sandbox
-from backend.coding_validator import validate_coding_quiz_payload, validate_problem_payload
-from backend.llm_loop import QuizGenerationError, call_llm, run_validated
+from backend.coding_validator import validate_coding_question, validate_problem_payload
+from backend.llm_loop import Batch, QuizGenerationError, call_llm, collect_questions, run_validated, shortfall_warnings
 from backend.quiz_evaluator import normalize_output
 from backend.quiz_generator import DIFFICULTY_INSTRUCTIONS
 from backend.quiz_reviewer import ReviewUnavailable, review_questions
-from backend.quiz_validator import QuizValidationError, parse_json
+from backend.quiz_validator import QuizValidationError, _too_similar, parse_json
 from backend.session_manager import SessionData
 from config import Settings, settings as default_settings
 from models.coding_models import BLANK, LANG_KEY, LANGUAGES, TOPICS, CodingProblem
@@ -78,61 +78,94 @@ class CodingGenerator:
         except ProviderError as exc:
             raise QuizGenerationError(exc.user_message) from exc
         progress(0.05, "Preparing")
-        prompt = prompt_manager.render(
-            "coding_quiz_generation", n=c.n_questions, language=language, topic=topic,
-            kind_instructions=KIND_INSTRUCTIONS[kind].format(topic=topic, language=language),
-            difficulty_instructions=DIFFICULTY_INSTRUCTIONS[c.difficulty], profile=sess.profile.to_prompt_text())
-        system = prompt_manager.load_prompt("coding_master_prompt")
-        state = {"status": "passed" if self.cfg.quiz_review else "off", "issues": False, "warnings": []}
 
-        def validate(raw: str, last: bool) -> list[Question]:
-            qs = validate_coding_quiz_payload(raw, n=c.n_questions, language=language, topic=topic, difficulty=c.difficulty, kind=kind)
-            problems: dict[str, list[str]] = {q.id: [] for q in qs}
-            outputs = [q for q in qs if q.type == "output"]
-            if outputs:  # verify the keyed output independently: real execution when possible, otherwise an AI hand-trace
-                if self._can_execute(language):
-                    for q in outputs:
-                        res = self._run(language, q.code, "")
-                        if res.error or res.compile_error or res.timed_out:
-                            problems[q.id].append("the program does not run cleanly in the sandbox; provide a complete working program")
-                        elif normalize_output(res.stdout) != normalize_output(q.correct_answer):
-                            problems[q.id].append(f"actual program output is {res.stdout.strip()[:80]!r} but the key says {q.correct_answer[:80]!r}")
-                else:
-                    try:
-                        traced = self._trace(provider, [{"id": q.id, "language": language, "program": q.code, "stdin": ""} for q in outputs])
-                        for q in outputs:
-                            if q.id in traced and normalize_output(traced[q.id]) != normalize_output(q.correct_answer):
-                                problems[q.id].append(f"an independent trace of the program gives {traced[q.id][:80]!r} but the key says "
-                                                      f"{q.correct_answer[:80]!r}")
-                    except ReviewUnavailable:
-                        state["warnings"].append("Output keys could not be independently traced; only structural checks were applied.")
+        def prompt_for(n: int) -> str:
+            return prompt_manager.render(
+                "coding_quiz_generation", n=n, language=language, topic=topic,
+                kind_instructions=KIND_INSTRUCTIONS[kind].format(topic=topic, language=language),
+                difficulty_instructions=DIFFICULTY_INSTRUCTIONS[c.difficulty], profile=sess.profile.to_prompt_text())
+
+        system = prompt_manager.load_prompt("coding_master_prompt")
+        state = {"review_failed": False, "warnings": []}
+
+        def check(raw: str, accepted: list, need: int) -> Batch:
+            batch = Batch()
+            candidates: list[Question] = []
+            for item in parse_json(raw)["questions"]:
+                if len(candidates) == need:
+                    break
+                number = len(accepted) + len(candidates) + 1
+                try:
+                    q = validate_coding_question(item, number, language=language, topic=topic, difficulty=c.difficulty, kind=kind)
+                except QuizValidationError as exc:
+                    batch.errors.extend(exc.errors)
+                    continue
+                if any(_too_similar(q.question + q.code, o.question + o.code) for o in [*accepted, *candidates]):
+                    batch.errors.append(f"Question {number} duplicates an earlier question; write a different question.")
+                    continue
+                candidates.append(q)
+            if len(candidates) < need and not batch.errors:
+                batch.errors.append(f"Expected {need} new questions but got {len(candidates)}.")
+            if not candidates:
+                return batch
+            problems: dict[str, list[str]] = {q.id: [] for q in candidates}
+            self._verify_outputs(provider, language, candidates, problems, state)
             if self.cfg.quiz_review:
                 try:
-                    for qid, probs in review_questions(provider, qs, {}).items():
+                    for qid, probs in review_questions(provider, candidates, {}).items():
                         problems[qid].extend(probs)
                 except ReviewUnavailable:
-                    state["status"] = "skipped"
-                    state["warnings"].append("The AI consistency review was unavailable; only automatic checks were applied.")
-            flagged = {qid: p for qid, p in problems.items() if p}
-            if not flagged:
-                if state["status"] == "passed" and state["issues"]:
-                    state["status"] = "repaired"
-                return qs
-            state["issues"] = True
-            if last:
-                kept = [q for q in qs if q.id not in flagged]
-                if kept:
-                    state["status"] = "filtered"
-                    state["warnings"].append(f"{len(flagged)} question(s) were removed because verification found a possible problem.")
-                    return kept
-            raise QuizValidationError([f"Question {qid[1:]}: " + "; ".join(p) for qid, p in flagged.items()])
+                    state["review_failed"] = True
+            for q in candidates:
+                if problems[q.id]:
+                    batch.flagged += 1
+                    batch.errors.append(f"Question {q.id[1:]}: " + "; ".join(problems[q.id]))
+                else:
+                    batch.accepted.append(q)
+            return batch
 
-        qs = run_validated(provider, prompt, system, validate, n=c.n_questions, max_tokens=min(8000, 800 * c.n_questions + 1200),
-                           attempts=1 + max(0, self.cfg.max_llm_retries), noun="coding quiz", sleep=self._sleep, progress=progress)
+        got = collect_questions(provider, system, n=c.n_questions, prompt_for=prompt_for, check=check,
+                                tokens_for=lambda n: min(8000, 800 * n + 1200), retries=self.cfg.max_llm_retries,
+                                noun="coding quiz", sleep=self._sleep, progress=progress)
+        qs = [q.model_copy(update={"id": f"q{i}"}) for i, q in enumerate(got.questions, 1)]
+        warnings = shortfall_warnings(got, c.n_questions) + list(dict.fromkeys(state["warnings"]))
+        if state["review_failed"]:
+            warnings.append("The AI consistency review was unavailable; only automatic checks were applied.")
+        if got.flagged and len(qs) < c.n_questions:
+            status = "filtered"
+        elif not self.cfg.quiz_review:
+            status = "off"
+        elif state["review_failed"]:
+            status = "skipped"
+        else:
+            status = "repaired" if got.had_problems else "passed"
         progress(1.0, "Done")
-        title = f"{language} · {topic}"
-        return Quiz(title=title, config=c, questions=qs, provider=provider.name, model=provider.model, review_status=state["status"],
-                    warnings=state["warnings"])
+        return Quiz(title=f"{language} · {topic}", config=c, questions=qs, provider=provider.name, model=provider.model,
+                    review_status=status, warnings=warnings)
+
+    def _verify_outputs(self, provider: BaseProvider, language: str, questions: list[Question], problems: dict[str, list[str]],
+                        state: dict) -> None:
+        """Verify keyed program outputs independently: real execution when a sandbox exists, otherwise an AI hand-trace."""
+        outputs = [q for q in questions if q.type == "output"]
+        if not outputs:
+            return
+        if self._can_execute(language):
+            for q in outputs:
+                res = self._run(language, q.code, "")
+                if res.error or res.compile_error or res.timed_out:
+                    problems[q.id].append("the program does not run cleanly in the sandbox; provide a complete working program")
+                elif normalize_output(res.stdout) != normalize_output(q.correct_answer):
+                    problems[q.id].append(f"actual program output is {res.stdout.strip()[:80]!r} but the key says {q.correct_answer[:80]!r}")
+            return
+        try:
+            traced = self._trace(provider, [{"id": q.id, "language": language, "program": q.code, "stdin": ""} for q in outputs])
+        except ReviewUnavailable:
+            state["warnings"].append("Output keys could not be independently traced; only structural checks were applied.")
+            return
+        for q in outputs:
+            if q.id in traced and normalize_output(traced[q.id]) != normalize_output(q.correct_answer):
+                problems[q.id].append(f"an independent trace of the program gives {traced[q.id][:80]!r} but the key says "
+                                      f"{q.correct_answer[:80]!r}")
 
     # ------------------------------------------------------------------ problems & completion
     def generate_problem(self, sess: SessionData, kind: str, language: str, topic: str, difficulty: str, provider_name: str = "",

@@ -64,7 +64,8 @@ def message_markdown(m: ChatMessage) -> str:
         lines = ["📄 **Sources**"]
         for s in m.sources:
             meta = " · ".join(_md(x) for x in (s.file_name, _page(s), s.unit, s.topic) if x)
-            lines.append(f"- **[{s.label}]** {meta}")
+            flag = " ⚠️ *check this one*" if s.check == "weak" else ""
+            lines.append(f"- **[{s.label}]** {meta}{flag}")
         parts.append("\n".join(lines))
     parts += [f"> ℹ️ {_md(n)}" for n in m.notices]
     if m.provider:
@@ -87,7 +88,10 @@ def sources_html(history: list[ChatMessage]) -> str:
     cards = []
     for s in last.sources:
         meta = " · ".join(escape(x) for x in (_page(s), s.unit, s.topic) if x)
-        cards.append(f'<details class="qg-source"><summary><b>[{s.label}] {escape(s.file_name)}</b><span>{meta}</span></summary>'
+        check = {"match": '<em class="qg-check-ok">✓ wording matches the passage</em>',
+                 "weak": '<em class="qg-check-weak">⚠ wording does not clearly match: read it</em>',
+                 "unchecked": '<em class="qg-check-none">not wording-checked</em>'}.get(s.check, "")
+        cards.append(f'<details class="qg-source"><summary><b>[{s.label}] {escape(s.file_name)}</b><span>{meta}</span>{check}</summary>'
                      f"<p>{escape(s.excerpt)}{'…' if len(s.excerpt) >= 600 else ''}</p></details>")
     return head + "<p>Cited by the latest answer. Open one to check the passage.</p>" + "".join(cards) + "</div>"
 
